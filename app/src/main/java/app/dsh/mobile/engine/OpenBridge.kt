@@ -21,7 +21,11 @@ import java.io.File
  *    工作区之外的路径 getUriForFile 会抛异常，同样折返回 false（防路径外泄）。
  *  · 注入时机与 DshAndroidClipboard / DshAndroidDownloader 相同：页面加载前。
  */
-class OpenBridge(private val ctx: Context) {
+class OpenBridge(
+    private val ctx: Context,
+    /** fix.9：调用来源门；顶层页非本地引擎时拒绝。 */
+    private val allowed: () -> Boolean = { true },
+) {
 
     @android.webkit.JavascriptInterface
     fun open(absolutePath: String?, mime: String?): Boolean =
@@ -32,6 +36,7 @@ class OpenBridge(private val ctx: Context) {
         dispatch(Intent.ACTION_SEND, absolutePath, mime)
 
     private fun dispatch(action: String, absolutePath: String?, mime: String?): Boolean {
+        if (!allowed()) return false
         if (absolutePath.isNullOrBlank()) return false
         return try {
             val file = File(absolutePath)

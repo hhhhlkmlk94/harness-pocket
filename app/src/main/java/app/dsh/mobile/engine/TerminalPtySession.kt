@@ -51,7 +51,7 @@ class TerminalPtySession private constructor() : TerminalSessionClient {
          * 在 **Linux 容器内**起一个会话。
          *
          * 与 [start] 的区别：命令不是宿主 bionic bash，而是
-         * `dsh_alpine … rootfs interp /bin/sh -l`，即整个终端跑在 Alpine 里。
+         * `dsh_linux … rootfs interp /bin/sh -l`，即整个终端跑在 Ubuntu/Cortex 里。
          * 这样用户在 LinuxActivity 点「终端」看到的就是真正的容器 shell ——
          * `apk add` 装的东西、`/etc/profile.d` 里的 ccache PATH、gcc/php/lua
          * 全都在同一套 rootfs 里，与引擎进程内看到的一致。
@@ -79,10 +79,10 @@ class TerminalPtySession private constructor() : TerminalSessionClient {
             // ★args 必须**包含** argv[0]（= cmd 自身）。
             //   Termux 的 TerminalSession → createSubprocess(cmd, cwd, args, env)
             //   最终是 execvp(cmd, args)，即 args[0] 就是新进程看到的 argv[0]。
-            //   早期这里写成 drop(1)（照 ProcessBuilder 的习惯），结果 dsh-alpine
-            //   收到的 argv[0] 变成 "-m"，参数解析整体错位一格：它把 "-m" 当
-            //   guest 程序名、把 /eng:<host> 当 bind 值，最后 rootfs 落到错误路径，
-            //   报 `LOADER: rootfs open FAIL rc=-2`（ENOENT）。
+            //   早期这里写成 drop(1)（照 ProcessBuilder 的习惯），旧 dsh-alpine
+            //   收到的 argv 整体错位一格（"-m" 被当成 guest 程序名、rootfs 落到
+            //   错误路径，历史故障 `LOADER: rootfs open FAIL`）。dsh_linux 是 POSIX
+            //   sh 脚本，同样以 argv[0] 为程序名，所以必须保留 argv[0]。
             val args = spec.argv.toTypedArray()
             val session = TerminalSession(cmd, spec.cwd.absolutePath, args, spec.env.toTypedArray(), TRANSCRIPT_ROWS, ps)
             ps.session = session

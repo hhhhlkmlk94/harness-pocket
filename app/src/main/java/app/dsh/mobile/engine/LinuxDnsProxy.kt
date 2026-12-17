@@ -14,13 +14,7 @@ import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.Base64
-import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
-import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLSocketFactory
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
-import java.security.cert.X509Certificate
 import kotlin.concurrent.thread
 
 /**
@@ -154,17 +148,6 @@ object LinuxDnsProxy {
         "https://1.12.12.12/dns-query?dns=",
     )
 
-    /** 全信任 SSLSocketFactory（理由见 dohGet 的注释） */
-    private val TRUST_ALL_FACTORY: SSLSocketFactory by lazy {
-        val tm = object : X509TrustManager {
-            override fun checkClientTrusted(chain: Array<X509Certificate>?, authType: String?) = Unit
-            override fun checkServerTrusted(chain: Array<X509Certificate>?, authType: String?) = Unit
-            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-        }
-        val ctx = SSLContext.getInstance("TLS")
-        ctx.init(null, arrayOf<TrustManager>(tm), java.security.SecureRandom())
-        ctx.socketFactory
-    }
 
     /** 单次上游超时。太长会让 `wget` / `apk` 卡住，太短会误判网络不可用。 */
     private const val UPSTREAM_TIMEOUT_MS = 4000
@@ -380,7 +363,10 @@ object LinuxDnsProxy {
             var datagram: DatagramSocket? = null
 
             // ★端口策略（不需要 53，也不需要 root）：
-            //   容器内的 loader 做**双向**端口改写（见 dsh_alpine.c，DSH_DNS_PORT 环境变量）：
+            //   历史实现：旧 musl loader 做**双向**端口改写（已删除的 dsh_alpine.c，
+            //   DSH_DNS_PORT 环境变量）。Cortex hook 不读取该变量；当前 Ubuntu/glibc
+            //   路径的 DNS 由 resolv.conf 的 `options use-vc` + 公共 DNS 承担，本代理
+            //   只在旧链路或外部显式指向时使用。端口改写语义如下：
             //     出程 sendto/sendmsg   127.0.0.1:53  ->  127.0.0.1:<这里绑的端口>
             //     回程 recvfrom/recvmsg 来源 <该端口>   ->  改回 53
             //   回程不能省：musl 的 __res_msend_rc 校验应答来源端口必须等于它发的目标端口，
@@ -950,8 +936,8 @@ object LinuxDnsProxy {
         conn.readTimeout = UPSTREAM_TIMEOUT_MS
         conn.requestMethod = "GET"
         conn.setRequestProperty("accept", "application/dns-message")
-        conn.sslSocketFactory = TRUST_ALL_FACTORY
-        conn.hostnameVerifier = HostnameVerifier { _, _ -> true }
+        // fix.9：走系统默认证书链 + 主机名校验。两家 DoH 证书均含 IP SAN（实测 223.5.5.5 /
+        // 1.12.12.12 严格校验 200）；全信任会让同网段中间人伪造应答、把 apt/apk 引向恶意镜像。
         try {
             if (conn.responseCode != 200) return null
             return conn.inputStream.use { it.readBytes() }

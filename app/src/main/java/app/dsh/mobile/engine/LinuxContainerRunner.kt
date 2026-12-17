@@ -3,6 +3,7 @@ package app.dsh.mobile.engine
 import android.content.Context
 import android.util.Log
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
@@ -12,8 +13,8 @@ import java.util.concurrent.TimeUnit
  * ## 职责边界
  *
  * 本类**不**负责部署（那是 [LinuxEnvironmentManager] 的事），只负责：
- * 1. 拼出正确的 argv（`dsh_alpine ROOTFS INTERP GUEST ...`）
- * 2. 注入容器内必需的环境变量（`PATH` / `HOME` / `TMPDIR` / apk 镜像配置）
+ * 1. 拼出正确的 argv（`dsh_linux ROOTFS INTERP GUEST ...`，Docker 风格路径翻译由 Cortex hook 完成）
+ * 2. 注入容器内必需的环境变量（`PATH` / `HOME` / `TMPDIR`）并清掉宿主专属变量
  * 3. 处理退出码与超时，把 stderr 收进结果对象
  *
  * ## 两条容易踩的规则
@@ -92,16 +93,23 @@ class LinuxContainerRunner(private val ctx: Context) {
          * 抛异常会被吞掉并继续读流，不会中断子进程。
          */
         onLine: ((String) -> Unit)? = null,
+        /**
+         * 本次命令作用的目标发行版。null = 当前激活的发行版。
+         *
+         * 务必显式传入它：部署 / 修复非当前发行版时，底层仍会使用调用方
+         * 指定的 rootfs，而不是在操作中途跟着 active 指针漂到另一套环境。
+         */
+        option: LinuxRootfsCatalog.Option? = null,
     ): Result {
-        if (!skipReady && !ensureReady()) {
+        val target = option ?: env.activeOption()
+        if (!skipReady && !ensureReady(target)) {
             return Result(-2, "", "Linux environment not ready (rootfs deploy failed)")
         }
 
-        // 动态链接器必须跟随**当前发行版**：Alpine 用 musl 的 ld-musl-*，
+        // 动态链接器必须跟随**目标发行版**：Alpine 用 musl 的 ld-musl-*，
         // glibc 用 ld-linux-*。传错的话容器连第一个程序都起不来
         // （musl interp 加载 glibc 二进制报 "LOADER: preload FAIL"）。
-        val option = env.activeOption()
-        val rootfs = env.rootfsDir(option)
+        val rootfs = env.rootfsDir(target)
         val argv = when (Sandbox.resolve(ctx)) {
             // ★有 root 时走内核原生 chroot：没有 seccomp filter、没有 SIGSYS
             //   路径翻译，实测 stat 快 3.6×、open 快 1.9×（见 LinuxSandbox 的
@@ -118,9 +126,9 @@ class LinuxContainerRunner(private val ctx: Context) {
                     // su 在这一刻失效（授权被撤销 / 用户拒绝）→ 如实退回 seccomp，
                     // 不假装用 root。Sandbox.resolve 已探测过一次，这里兜住
                     // 「探测通过但真用的时候权限没了」的竞态。
-                    Log.w(TAG, "chroot arg build failed at exec time — falling back to seccomp")
+                    Log.w(TAG, "chroot arg build failed at exec time — falling back to Cortex runtime")
                     buildList {
-                        addAll(EngineConfig.linuxContainerArgv(ctx, rootfs, option.interpPath))
+                        addAll(EngineConfig.linuxContainerArgv(ctx, rootfs, target.interpPath))
                         add(guestPath)
                         addAll(args)
                     }
@@ -129,14 +137,14 @@ class LinuxContainerRunner(private val ctx: Context) {
                     built
                 }
             }
-            Sandbox.SECCOMP -> buildList {
-                addAll(EngineConfig.linuxContainerArgv(ctx, rootfs, option.interpPath))
+            Sandbox.CORTEX -> buildList {
+                addAll(EngineConfig.linuxContainerArgv(ctx, rootfs, target.interpPath))
                 add(guestPath)
                 addAll(args)
             }
         }
         val t0 = System.currentTimeMillis()
-        return exec(argv, timeoutMs, workdir, extraEnv, stdin, onLine)
+        return exec(argv, timeoutMs, workdir, extraEnv, stdin, onLine, rootfs)
             .copy(durationMs = System.currentTimeMillis() - t0)
     }
 
@@ -152,7 +160,8 @@ class LinuxContainerRunner(private val ctx: Context) {
         timeoutMs: Long = 60_000L,
         workdir: String? = null,
         extraEnv: List<String> = emptyList(),
-    ): Result = run("/bin/sh", listOf("-c", script), timeoutMs, workdir, extraEnv)
+        option: LinuxRootfsCatalog.Option? = null,
+    ): Result = run("/bin/sh", listOf("-c", script), timeoutMs, workdir, extraEnv, option = option)
 
     /**
      * 在容器内执行 argv 并收集输出。
@@ -169,6 +178,7 @@ class LinuxContainerRunner(private val ctx: Context) {
         extraEnv: List<String>,
         stdin: String?,
         onLine: ((String) -> Unit)? = null,
+        rootfs: File,
     ): Result {
         var permit = false
         return try {
@@ -192,7 +202,7 @@ class LinuxContainerRunner(private val ctx: Context) {
                     "concurrency limit reached (waited ${waitMs}ms, >${SEM.availablePermits()} container processes)",
                 )
             }
-            doExec(argv, timeoutMs, workdir, extraEnv, stdin, onLine)
+            doExec(argv, timeoutMs, workdir, extraEnv, stdin, onLine, rootfs)
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
             Result(-4, "", "interrupted: ${e.message}")
@@ -208,6 +218,7 @@ class LinuxContainerRunner(private val ctx: Context) {
         extraEnv: List<String>,
         stdin: String?,
         onLine: ((String) -> Unit)? = null,
+        rootfs: File,
     ): Result {
         val pb = ProcessBuilder(argv)
         pb.redirectErrorStream(false)
@@ -219,13 +230,54 @@ class LinuxContainerRunner(private val ctx: Context) {
         e["TMPDIR"] = "/tmp"
         e.remove("TMP")
         e.remove("TEMP")
-        e.remove("ANDROID_DATA")
-        e.remove("ANDROID_ROOT")
-        e.remove("LD_PRELOAD")
-        e.remove("LD_LIBRARY_PATH")
-        // ★DNS 免 root 桥接：容器内 musl 把 DNS 端口硬编码成 53，而 53 是特权
-        //   端口（App uid 绑不上），所以由 loader 双向改写端口（见 dsh_alpine.c
-        //   的 sendto/recvfrom 分支），端口号从这里读。
+        // Host-only variables that have no meaning inside the Ubuntu guest.
+        // LD_PRELOAD / LD_LIBRARY_PATH belong to bionic and are re-created by
+        // dsh_linux with Ubuntu's ld.so paths.
+        listOf(
+            "PREFIX", "SHELL", "BOOTCLASSPATH", "ASEC_MOUNTPOINT", "EXTERNAL_STORAGE",
+            "ANDROID_DATA", "ANDROID_ROOT", "ANDROID_STORAGE", "ANDROID_ART_ROOT",
+            "ANDROID_I18N_ROOT", "ANDROID_TZDATA_ROOT", "ANDROID_RUNTIME_ROOT", "ANDROID_ASSETS",
+            "LD_PRELOAD", "LD_LIBRARY_PATH",
+        ).forEach { e.remove(it) }
+        e["SHELL"] = "/bin/sh"
+        e["LANG"] = "C.UTF-8"
+        e["LC_ALL"] = "C.UTF-8"
+        // ★PYTHONHOME / PYTHONPATH：宿主 python 扩展的路径，容器里的 python3
+        //   拿到它会去找**不属于自己**的标准库（issue #134 的第二根因）。
+        //
+        //   背景：`EngineConfig.buildEnv` 为扩展中心的 python 扩展设了
+        //   `PYTHONHOME=<engineRoot>/extensions/python`（Termux 编译的 3.14，
+        //   编译期 prefix 硬编码成 Termux 路径，必须显式指）。这个变量随引擎
+        //   进程环境一路继承；容器里的 `/usr/bin/python3` 是**发行版自己的**
+        //   3.12/3.13，读到它就去扩展目录找 `encodings`，找不到即：
+        //       ModuleNotFoundError: No module named 'encodings'
+        //       Fatal Python error: init_fs_encoding: failed to get the Python
+        //       codec of the filesystem encoding
+        //   于是**所有走 import 的标准库全废**（asyncio/json/ctypes/zipfile/
+        //   shutil/tarfile/http…），而 `python3 -V` 仍然正常打印版本
+        //   （-V 不加载 encodings —— 这也是这条最难被常规冒烟测试抓到的原因）。
+        //
+        //   后果：python3-minimal 的 postinst（内部 `python3 -m compileall`）
+        //   只要一次 import 失败就以非 0 退出 → `dpkg --configure -a` 报
+        //   post-installation script error → 整批包停在 iU，且**每轮都撞同一
+        //   堵墙**，所以「多跑几轮就收敛」根本不会发生。
+        //
+        //   两条入口都要覆盖：本类走 `ProcessBuilder`（继承 App 进程环境），
+        //   引擎/终端走 Cortex hook 的 `hook/env.c`（clean_env_for_system）；
+        //   漏任一条就漏一半场景。
+        //
+        //   ★按**值**判定，不是无条件 remove：第一版按名字一律摘，实测把用户
+        //   在容器内自己 `export PYTHONHOME=/tmp/mine` 也吃掉了（内层 sh 拿到
+        //   空值）—— 那是合法用法。真正要丢的那一份值必然以宿主前缀开头
+        //   （`activeRoots` 返回的是宿主 File，即 `/data/user/0/…`）。
+        listOf("PYTHONHOME", "PYTHONPATH").forEach { k ->
+            e[k]?.let { v -> if (looksLikeAndroidHostPath(v)) e.remove(k) }
+        }
+        // ★DNS 端口变量（兼容保留）：旧 musl loader 靠双向改写端口把 53 接到
+        //   App 内的 LinuxDnsProxy；Cortex hook 不读取 DSH_DNS_PORT（已对
+        //   libcortex-hook-arm64.so 做 strings 验证），当前 Ubuntu/glibc 链路的
+        //   DNS 由 resolv.conf 的 `options use-vc` + 公共 DNS 承担。变量继续
+        //   注入以兼容旧探针/旧调用方，对当前解析路径不起作用。
         //
         //   ★这段以前只在 LinuxEngineLauncher 里注入，于是「引擎自己」能联网，
         //   而所有走本执行器的路径（扩展安装 `apk add`、终端里 `wget`/`curl`、
@@ -253,7 +305,7 @@ class LinuxContainerRunner(private val ctx: Context) {
         }
         if (workdir != null) {
             // 宿主要能看到这个目录才能真正设 cwd：rootfs 内路径 → 宿主路径
-            val hostDir = File(env.rootfsDir(), workdir.trimStart('/'))
+            val hostDir = File(rootfs, workdir.trimStart('/'))
             if (hostDir.isDirectory) pb.directory(hostDir)
         }
 
@@ -370,28 +422,119 @@ class LinuxContainerRunner(private val ctx: Context) {
         f.getInt(proc)
     }.getOrNull()
 
+    // ==================== 运行时探针 ====================
+
+    /** 一次真实容器启动的结果；与文件型 readiness 分开，避免把「已部署」误报成「可运行」。 */
+    data class RuntimeProbe(
+        val ok: Boolean,
+        val exitCode: Int,
+        val detail: String,
+        val durationMs: Long,
+        val cached: Boolean = false,
+    )
+
+    /**
+     * 真正启动一次最小 guest 命令（/bin/sh -c 'exit 0'）。
+     *
+     * 成功结果按 loader 摘要 + rootfs 版本 + 目标发行版缓存 5 分钟；失败只缓存
+     * 15 秒，避免 UI 刷新反复触发 8 秒超时，同时让修复后的第一次检查尽快恢复。
+     */
+    fun probe(option: LinuxRootfsCatalog.Option? = null, force: Boolean = false): RuntimeProbe {
+        val target = option ?: env.activeOption()
+        val st = env.status(target)
+        if (st.state != LinuxEnvironmentManager.State.READY) {
+            return RuntimeProbe(false, -2, st.detail.ifBlank { "rootfs state=${st.state}" }, 0L)
+        }
+        val runner = EngineConfig.deployLinuxRunner(ctx)
+            ?: return RuntimeProbe(false, -2, "Linux runner missing from APK", 0L)
+        if (!EngineConfig.isLinuxRunner(runner)) {
+            return RuntimeProbe(false, -2, "Linux runner asset is not a valid Cortex launcher", 0L)
+        }
+        if (!env.ensureCortexRuntime(target)) {
+            return RuntimeProbe(false, -2, "Cortex runtime setup failed", 0L)
+        }
+        val key = buildString {
+            append(target.family.id).append('|')
+            append(target.flavor.id).append('|')
+            append(target.interpPath).append('|')
+            append(st.rootfsVersion.orEmpty()).append('|')
+            append(runner.length()).append('|')
+            append(runner.lastModified()).append('|')
+            append(sha256Of(runner))
+        }
+        if (force) {
+            probeSuccess.remove(key)
+            probeFailure.remove(key)
+        }
+        probeSuccess.get(key)?.let { return it.copy(cached = true) }
+        probeFailure.get(key)?.let { return it.copy(cached = true) }
+
+        val t0 = System.currentTimeMillis()
+        val r = run(
+            "/bin/sh",
+            listOf("-c", "exit 0"),
+            8_000L,
+            option = target,
+            skipReady = true,
+        )
+        val ms = System.currentTimeMillis() - t0
+        if (r.ok) {
+            val ok = RuntimeProbe(true, 0, "container probe ok", ms)
+            probeSuccess.put(key, ok)
+            return ok
+        }
+        val evidence = buildString {
+            append("container probe failed rc=").append(r.exitCode)
+            if (r.timedOut) append(" timedOut=true")
+            val text = r.combined()
+            if (text.isNotBlank()) append(": ").append(text.take(600))
+        }
+        val failed = RuntimeProbe(false, r.exitCode, evidence, ms)
+        probeFailure.put(key, failed)
+        return failed
+    }
+
+    fun clearProbeCache() {
+        probeSuccess.clear()
+        probeFailure.clear()
+    }
+
+    private fun sha256Of(file: File): String = runCatching {
+        val md = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { ins ->
+            val buf = ByteArray(8192)
+            while (true) {
+                val n = ins.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        md.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }.getOrDefault("")
+
     // ==================== 就绪保障 ====================
 
     /**
-     * 确保 ①rootfs 已部署 ②运行器已落地且是固定基址 ET_EXEC ③apk 配置就位。
+     * 确保 ①rootfs 已部署 ②Cortex 启动脚本已落地并通过标记校验 ③发行版配置就位。
      *
      * 每次调用都会做（都是廉价的文件判断，不是全量扫描）：
      * 真正的解包只发生一次（[LinuxEnvironmentManager.ensureDeployed] 幂等）。
      */
-    fun ensureReady(): Boolean {
+    fun ensureReady(option: LinuxRootfsCatalog.Option? = null): Boolean {
+        val target = option ?: env.activeOption()
         // ① 运行器
         val runner = EngineConfig.deployLinuxRunner(ctx)
         if (runner == null) {
             Log.e(TAG, "runner not in APK")
             return false
         }
-        if (!EngineConfig.isFixedBaseLinuxRunner(runner)) {
-            Log.e(TAG, "runner is not a fixed-base ET_EXEC — refusing to run (ASLR would break the BPF allowlist)")
+        if (!EngineConfig.isLinuxRunner(runner)) {
+            Log.e(TAG, "Linux runner asset is invalid")
             return false
         }
 
         // ② rootfs
-        val st = env.ensureDeployed(env.activeOption())
+        val st = env.ensureDeployed(target)
         if (st.state != LinuxEnvironmentManager.State.READY) {
             Log.e(TAG, "rootfs not ready: ${st.state} ${st.detail}")
             return false
@@ -400,7 +543,7 @@ class LinuxContainerRunner(private val ctx: Context) {
         // ③ 发行版配置（hosts + resolv.conf + 镜像源）：幂等，内容不一致才写。
         //    配置本身在 ensureDeployed 里写过；这里重复一次是为了覆盖
         //    「rootfs 早就部署好、但之后 resolv.conf 被别的程序覆盖」的情况。
-        runCatching { env.writeDistroConfigPublic(env.activeOption()) }
+        runCatching { env.writeDistroConfigPublic(target) }
             .onFailure { Log.w(TAG, "distro config failed: ${it.message}") }
 
         // ★基础包（bash / curl / ca-certificates）**不在这里装**。
@@ -445,7 +588,32 @@ class LinuxContainerRunner(private val ctx: Context) {
          * 不影响其它命令解析。
          */
         private const val CONTAINER_PATH =
-            "/eng/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            "/eng/linux-bin:/opt/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+        /**
+         * 这个环境变量的值是不是**宿主的** Android 路径。
+         *
+         * 与 Cortex hook 的宿主前缀判定同源（两边都要有，因为它们
+         * 覆盖两条独立的容器入口：本类走 `ProcessBuilder` 继承 App 进程环境，
+         * 引擎/终端走 Cortex hook 的 exec 路径）。
+         *
+         * 用途：决定 `PYTHONHOME` / `PYTHONPATH` 要不要从容器环境里摘掉。
+         * **只看值、不看名字**：宿主那份必然以 `/data/`、`/system/` 等前缀开头；
+         * 用户在容器内自己 `export PYTHONHOME=/tmp/mine` 时值是别的形状，
+         * 不该被误伤（第一版按名字无条件 remove 就踩了这个坑，实测内层 sh
+         * 拿到空值）。
+         */
+        private fun looksLikeAndroidHostPath(v: String?): Boolean {
+            if (v.isNullOrEmpty()) return false
+            val pfx = listOf(
+                "/data/", "/system/", "/system_ext/", "/product/", "/odm/",
+                "/vendor/", "/apex/", "/storage/emulated/", "/mnt/",
+            )
+            return pfx.any { v.startsWith(it) }
+        }
+
+        private val probeSuccess = TargetScopedCache<String, RuntimeProbe>(5 * 60_000L)
+        private val probeFailure = TargetScopedCache<String, RuntimeProbe>(15_000L)
 
         private val SEM = Semaphore(3)
 

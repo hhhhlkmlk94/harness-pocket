@@ -36,7 +36,15 @@ import java.io.File
  */
 object GuestPaths {
 
-    /** guest 前缀，与 [LinuxEngineLauncher.buildBinds] 一一对应。 */
+    /**
+     * guest 前缀，与 [LinuxEngineLauncher.buildBinds] 一一对应。
+     *
+     * fix.8 注：不要与 [LinuxEngineLauncher.hostPathOf] 合并 —— 那边走的是
+     * 运行时 bind 表（含 /dsh/cache 等嵌套 bind、最长前缀优先、斜杠归一化），
+     * 服务于 AgentBridge 的容器路径回译；本类是**静态三前缀约定**，服务于
+     * 注册表/UI 的纯文本判断。两者覆盖面不同，合并会让静态侧拿到动态表的
+     * 条目或反之。
+     */
     private val PREFIXES = listOf("/dsh", "/ws", "/eng")
 
     /**

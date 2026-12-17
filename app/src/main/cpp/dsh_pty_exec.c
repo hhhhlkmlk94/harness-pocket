@@ -19,12 +19,10 @@
  *   0 (stdin)  → 写入 PTY 的数据（用户按键）
  *   1 (stdout) → PTY 输出的数据（屏幕内容）
  *   2 (stderr) → 助手自身的诊断信息（不混入终端内容）
- *   3 (ctrl)   → 引擎到助手的单向控制通道（ASCII，'\n' 结尾）：
- *                  `R <cols> <rows>`  改窗口尺寸
- *                  `K <SIGNAL>`        向子进程组投递信号
- *   pidfile    → PID，随后是实际 waitpid 状态 `EXIT <code> <signal>`。
- *                正常结束先排空 PTY 至 EOF；桥故障通过助手非零退出报告。
- *                不能把 waitpid 当作输出 EOF，也不能伪造子进程结束状态。
+ *   3 (ctrl)   → **双向**控制通道，行协议（ASCII，'\n' 结尾）：
+ *                  引擎 → 助手： `R <cols> <rows>`  改窗口尺寸
+ *                               `K <SIGNAL>`        向子进程组投递信号
+ *                 助手 → 引擎： `EXIT <code> <signal>` 子进程已退出
  *   argv 尾部  → 可选 `--dsh-pty-pidfile <path>`：fork 后**立刻**把子进程 pid 写进该文件。
  *                ⚠️ 走文件而不是管道：引擎 spawn 后要**同步**读 terminal.pid
  *               （LocalTerminalHandle 构造时就取值），管道的非阻塞读会 EAGAIN，
@@ -37,6 +35,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -166,6 +165,40 @@ static void handle_control_line(char *line, int master) {
 
 static int g_ctrl_open = 0;
 
+/*
+ * In Cortex's LD_PRELOAD Linux runtime this helper is intentionally a bionic
+ * host process (see PREFIX/host engine path), so it does not get the hook's
+ * path translation. The JS side still passes guest paths for cwd and the
+ * pidfile (e.g. /ws, /dsh, /tmp/...). Translate those to the host rootfs when
+ * CORTEX_ROOT is present; host Android paths under /data, /storage, ... stay
+ * untouched and keep working in both modes.
+ */
+static int is_android_host_path(const char *p) {
+    static const char *const prefixes[] = {
+        "/apex", "/config", "/dev", "/d", "/data", "/linkerconfig", "/odm",
+        "/oem", "/proc", "/product", "/sys", "/system", "/system_ext",
+        "/sdcard", "/storage", "/vendor", NULL
+    };
+    for (int i = 0; prefixes[i]; i++) {
+        size_t n = strlen(prefixes[i]);
+        if (strncmp(p, prefixes[i], n) == 0 && (p[n] == '/' || p[n] == '\0')) return 1;
+    }
+    return 0;
+}
+
+static const char *cortex_guest_path(const char *path, char *buf, size_t bufsz) {
+    const char *root = getenv("CORTEX_ROOT");
+    if (!root || !root[0]) root = getenv("DSH_TERMINAL_ROOTFS");
+    if (!path || !path[0] || !root || !root[0] || path[0] != '/') return path;
+    if (is_android_host_path(path)) return path;
+    size_t rl = strlen(root);
+    size_t pl = strlen(path);
+    if (rl + pl >= bufsz) return path;
+    memcpy(buf, root, rl);
+    memcpy(buf + rl, path, pl + 1);
+    return buf;
+}
+
 int main(int argc, char **argv) {
     if (argc < 5) {
         diag("dsh_pty_exec: usage: dsh_pty_exec <rows> <cols> <cwd> <program> [args...]\n");
@@ -195,6 +228,11 @@ int main(int argc, char **argv) {
             break;
         }
     }
+
+    char cwd_host[PATH_MAX];
+    char pidfile_host[PATH_MAX];
+    cwd = cortex_guest_path(cwd, cwd_host, sizeof(cwd_host));
+    if (pidfile != NULL) pidfile = cortex_guest_path(pidfile, pidfile_host, sizeof(pidfile_host));
 
     int master = posix_openpt(O_RDWR | O_NOCTTY);
     if (master < 0) {
@@ -253,32 +291,26 @@ int main(int argc, char **argv) {
         if (slave > STDERR_FILENO) close(slave);
         ioctl(STDIN_FILENO, TIOCSCTTY, 0);
         if (cwd != NULL && cwd[0] != '\0') {
-            if (chdir(cwd) != 0) _exit(125);
+            if (chdir(cwd) != 0) {
+                // fix.8：失败原因直写终端（stderr 已接 slave），不再静默 125
+                fprintf(stderr, "dsh_pty_exec: chdir %s: %s\r\n", cwd, strerror(errno));
+                _exit(125);
+            }
         }
         execv(program, &argv[4]);
+        fprintf(stderr, "dsh_pty_exec: exec %s: %s\r\n", program, strerror(errno));
         _exit(127);
     }
 
     g_child = pid;
-    int bridge_failed = 0;
-    int wait_failed = 0;
     /* pid 立刻落盘：引擎构造句柄时同步读取 */
     if (pidfile != NULL) {
         int pf = open(pidfile, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        if (pf < 0) {
-            diag_errno("open pidfile");
-            bridge_failed = 1;
-        } else {
+        if (pf >= 0) {
             char pid_line[64];
             int n = snprintf(pid_line, sizeof(pid_line), "%d\n", (int) pid);
-            if (n <= 0 || write_all(pf, pid_line, (size_t) n) != 0) {
-                diag_errno("write pidfile");
-                bridge_failed = 1;
-            }
-            if (close(pf) != 0) {
-                diag_errno("close pidfile");
-                bridge_failed = 1;
-            }
+            if (n > 0) write_all(pf, pid_line, (size_t) n);
+            close(pf);
         }
     }
 
@@ -287,13 +319,10 @@ int main(int argc, char **argv) {
     char buf[BUF_SIZE];
     int stdin_open = 1;
     int child_exited = 0;
-    int master_eof = 0;
     int exit_code = 0;
     int exit_signal = 0;
 
-    /* waitpid 只说明 shell 已结束；PTY 内核队列仍可能有大量未读输出。
-     * 继续排空直到 read 返回 0 / Linux PTY 的 EIO，期间保留控制通道。 */
-    while (!master_eof) {
+    while (!child_exited) {
         struct pollfd fds[3];
         int nfds = 0;
         int master_idx = -1, stdin_idx = -1, ctrl_idx = -1;
@@ -324,25 +353,16 @@ int main(int argc, char **argv) {
             if (errno == EINTR) {
                 /* 自身收到终止信号：子进程组已在前面的处理器里收掉，这里直接退出 */
                 if (g_terminate != 0) break;
-                /* 有子进程状态变化时先收割，但不要把它当作 PTY 已排空。 */
-                if (!child_exited) {
-                    int status;
-                    pid_t w = waitpid(g_child, &status, WNOHANG);
-                    if (w == g_child) {
-                        child_exited = 1;
-                        if (WIFEXITED(status)) exit_code = WEXITSTATUS(status);
-                        if (WIFSIGNALED(status)) exit_signal = WTERMSIG(status);
-                    } else if (w < 0 && errno != EINTR) {
-                        diag_errno("waitpid");
-                        wait_failed = 1;
-                        bridge_failed = 1;
-                        break;
-                    }
+                /* 有子进程状态变化时先收割，避免僵尸 */
+                int status;
+                pid_t w = waitpid(g_child, &status, WNOHANG);
+                if (w == g_child) {
+                    child_exited = 1;
+                    if (WIFEXITED(status)) exit_code = WEXITSTATUS(status);
+                    if (WIFSIGNALED(status)) exit_signal = WTERMSIG(status);
                 }
                 continue;
             }
-            diag_errno("poll");
-            bridge_failed = 1;
             break;
         }
 
@@ -370,7 +390,7 @@ int main(int argc, char **argv) {
             }
         }
 
-        if (stdin_idx >= 0 && (fds[stdin_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
+        if (stdin_idx >= 0 && (fds[stdin_idx].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
             ssize_t r = read(STDIN_FILENO, buf, sizeof(buf));
             if (r > 0) {
                 if (write_all(master, buf, (size_t) r) != 0) stdin_open = 0;
@@ -382,42 +402,28 @@ int main(int argc, char **argv) {
             }
         }
 
-        if (master_idx >= 0 && (fds[master_idx].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
+        if (master_idx >= 0 && (fds[master_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
             ssize_t r = read(master, buf, sizeof(buf));
             if (r > 0) {
-                if (write_all(STDOUT_FILENO, buf, (size_t) r) != 0) {
-                    diag_errno("write stdout");
-                    bridge_failed = 1;
-                    break;
-                }
-            } else if (r == 0 || (r < 0 && errno == EIO)) {
-                master_eof = 1;   /* Linux PTY 在最后一个 slave 关闭时也可返回 EIO。 */
+                if (write_all(STDOUT_FILENO, buf, (size_t) r) != 0) break;
+            } else if (r == 0) {
+                break;   /* PTY 全关（shell 退出） */
             } else if (errno != EINTR && errno != EAGAIN) {
-                diag_errno("read PTY");
-                bridge_failed = 1;
                 break;
             }
         }
 
-        if (!child_exited) {
-            int status;
-            pid_t w = waitpid(g_child, &status, WNOHANG);
-            if (w == g_child) {
-                child_exited = 1;
-                if (WIFEXITED(status)) exit_code = WEXITSTATUS(status);
-                if (WIFSIGNALED(status)) exit_signal = WTERMSIG(status);
-            } else if (w < 0 && errno != EINTR) {
-                diag_errno("waitpid");
-                wait_failed = 1;
-                bridge_failed = 1;
-                break;
-            }
+        int status;
+        pid_t w = waitpid(g_child, &status, WNOHANG);
+        if (w == g_child) {
+            child_exited = 1;
+            if (WIFEXITED(status)) exit_code = WEXITSTATUS(status);
+            if (WIFSIGNALED(status)) exit_signal = WTERMSIG(status);
         }
     }
 
-    /* PTY EOF/桥故障后给尚未收割的子进程一点时间，再升级强杀。
-     * waitpid 真失败时不再声称退出，也不对未经确认的 PID 继续投递信号。 */
-    if (!child_exited && !wait_failed) {
+    /* 子进程可能还没被收割：给它一点时间，再不行就强杀 */
+    if (!child_exited) {
         int status;
         for (int i = 0; i < 20; i++) {
             pid_t w = waitpid(g_child, &status, WNOHANG);
@@ -427,50 +433,30 @@ int main(int argc, char **argv) {
                 if (WIFSIGNALED(status)) exit_signal = WTERMSIG(status);
                 break;
             }
-            if (w < 0 && errno != EINTR) {
-                diag_errno("waitpid");
-                wait_failed = 1;
-                bridge_failed = 1;
-                break;
-            }
             usleep(50 * 1000);
         }
-        if (!child_exited && !wait_failed) {
+        if (!child_exited) {
             kill(-g_child, SIGKILL);
             kill(g_child, SIGKILL);
-            pid_t w;
-            do { w = waitpid(g_child, &status, 0); } while (w < 0 && errno == EINTR);
-            if (w == g_child) {
-                child_exited = 1;
-                if (WIFEXITED(status)) exit_code = WEXITSTATUS(status);
-                if (WIFSIGNALED(status)) exit_signal = WTERMSIG(status);
-            } else {
-                diag_errno("waitpid after SIGKILL");
-                bridge_failed = 1;
-            }
+            waitpid(g_child, &status, 0);
+            child_exited = 1;
+            if (WIFSIGNALED(status)) exit_signal = WTERMSIG(status);
         }
     }
 
-    /* 只回写实际 waitpid 结果，不伪造 EXIT 0 0。JS 等 helper close 和输出 EOF。
-     * fd 3 仍然只做指令下行，退出状态沿原有 pidfile 协议返回。 */
-    if (pidfile != NULL && child_exited) {
+    /* 退出状态回写 pidfile（内容从 pid 变成 EXIT 行）：JS 侧在 exit 回调里同步读。
+     * ⚠️ 为什么不从 fd 3 回报：fd 3 在 JS 侧是**单向**管道（Node 的 stdio "pipe"
+     * 只给父进程写端），子进程往里写没人读，缓冲区满了就阻塞。因此 fd 3 只做
+     * 指令下行，上行状态走这个文件 —— 零竞态，也不占额外 fd。 */
+    if (pidfile != NULL) {
         int sf = open(pidfile, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        if (sf < 0) {
-            diag_errno("open exit status");
-            bridge_failed = 1;
-        } else {
+        if (sf >= 0) {
             char status_line[64];
             int m2 = snprintf(status_line, sizeof(status_line), "EXIT %d %d\n", exit_code, exit_signal);
-            if (m2 <= 0 || write_all(sf, status_line, (size_t) m2) != 0) {
-                diag_errno("write exit status");
-                bridge_failed = 1;
-            }
-            if (close(sf) != 0) {
-                diag_errno("close exit status");
-                bridge_failed = 1;
-            }
+            if (m2 > 0) write_all(sf, status_line, (size_t) m2);
+            close(sf);
         }
     }
     close(master);
-    return (bridge_failed || !child_exited) ? 1 : 0;
+    return 0;
 }

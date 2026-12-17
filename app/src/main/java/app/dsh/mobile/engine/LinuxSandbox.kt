@@ -47,8 +47,8 @@ import java.io.File
  *    实测症状是 `uname: not found` —— 看着像 busybox 缺失，实际全是 PATH 问题。
  */
 enum class Sandbox {
-    /** 免 root：cBPF + SIGSYS 路径翻译（[dsh_alpine](https://github.com/Soodok/dsh-linux-runtime)） */
-    SECCOMP,
+    /** 免 root：Cortex v1.28.0 的 LD_PRELOAD glibc hook 路径映射 */
+    CORTEX,
 
     /** 需 root：内核原生 `chroot(2)`，无信号开销 */
     CHROOT,
@@ -91,14 +91,14 @@ enum class Sandbox {
             ctx: Context,
             probeSu: () -> Boolean = { suAvailable() },
         ): Sandbox {
-            if (!isChrootPreferred(ctx)) return SECCOMP
+            if (!isChrootPreferred(ctx)) return CORTEX
             val ok = runCatching { probeSu() }.getOrDefault(false)
             if (!ok) {
                 // ★绝不静默假装用了 root —— 用户开了开关却跑 seccomp，
                 //   必须能在日志里看到，否则「为什么没变快」无从排查。
-                Log.w(TAG, "chroot preferred but su unavailable — using seccomp sandbox")
+                Log.w(TAG, "chroot preferred but su unavailable — using Cortex runtime")
                 Log.w(TAG, "  su diag: ${diagnoseSu()}")
-                return SECCOMP
+                return CORTEX
             }
             Log.i(TAG, "chroot preferred and su available — using chroot sandbox")
             return CHROOT
@@ -158,15 +158,15 @@ enum class Sandbox {
 /**
  * chroot 策略的 argv 组装。
  *
- * 与 [EngineConfig.linuxContainerArgv]（seccomp 策略）**契约完全不同**：
+ * 与 [EngineConfig.linuxContainerArgv]（Cortex 用户态运行时）**契约完全不同**：
  *
- * | | seccomp | chroot |
+ * | | Cortex（免 root） | chroot |
  * |---|---|---|
- * | 前缀 | `dsh_alpine ROOTFS INTERP GUEST ...` | `su -c "… chroot ROOTFS GUEST …"` |
+ * | 前缀 | `dsh_linux ROOTFS INTERP GUEST ...` | `su -c "… chroot ROOTFS GUEST …"` |
  * | 路径语义 | ROOTFS 宿主绝对、INTERP/GUEST 是 rootfs 内路径 | 全部是 rootfs 内路径 |
  * | 提权 | 不需要 | 必须 `su -c` 包裹 |
- * | 挂载 | loader 内 bind 表 | 必须显式 `mount --bind` |
- * | 动态链接器 | 必须显式传 interp | 内核按 ELF 自己的 `PT_INTERP` 装载 |
+ * | 挂载 | Cortex hook 路径映射 + rootfs 内符号链接别名 | 必须显式 `mount --bind` |
+ * | 动态链接器 | 入口显式经 Ubuntu ld.so + LD_PRELOAD hook | 内核按 ELF 自己的 `PT_INTERP` 装载 |
  */
 object ChrootArgv {
 

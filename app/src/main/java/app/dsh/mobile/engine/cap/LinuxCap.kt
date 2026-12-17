@@ -97,11 +97,7 @@ object LinuxCap {
         val opt = env.activeOption()
         val root = env.rootfsDir(opt)
 
-        val nodeRel = when (opt.nodeStrategy) {
-            LinuxRootfsCatalog.NodeStrategy.APK_PACKAGE -> listOf("usr/bin/node", "bin/node")
-            LinuxRootfsCatalog.NodeStrategy.OFFICIAL_TARBALL ->
-                listOf(LinuxRootfsCatalog.GLIBC_NODE_PATH.trimStart('/'))
-        }
+        val nodeRel = listOf(LinuxRootfsCatalog.GLIBC_NODE_PATH.trimStart('/'))
         val nodePresent = nodeRel.any { java.io.File(root, it).isFile }
 
         /*
@@ -113,32 +109,20 @@ object LinuxCap {
          *   然后去重复安装一堆已经存在的包。
          */
         val pkgCount = runCatching {
-            when (opt.pkgManager) {
-                // Alpine：installed 每行一个包，首字段是 P:<name>
-                // 用 useLines 流式计数，别 readLines()：后者会把整份数据库
-                // 建成一个 List<String>。装过几百个包的 rootfs 下这个文件能到
-                // 数 MB，而这里只需要一个计数。
-                LinuxRootfsCatalog.PackageManager.APK -> {
-                    val db = java.io.File(root, "lib/apk/db/installed")
-                    if (!db.isFile) 0 else db.useLines { it.count { l -> l.startsWith("P:") } }
-                }
-                // Debian 系：dpkg 的状态文件每段以 `Package:` 开头
-                LinuxRootfsCatalog.PackageManager.APT -> {
-                    val db = java.io.File(root, "var/lib/dpkg/status")
-                    if (!db.isFile) 0 else db.useLines { it.count { l -> l.startsWith("Package:") } }
-                }
-            }
+            // Debian/Ubuntu：dpkg 状态文件每段以 Package: 开头。
+            val db = java.io.File(root, "var/lib/dpkg/status")
+            if (!db.isFile) 0 else db.useLines { it.count { l -> l.startsWith("Package:") } }
         }.getOrDefault(0)
 
         val body = JSONObject()
             .put("ok", true)
             .put("engine_mode", if (EngineModeSelector.isLinuxEnabled(ctx)) "linux" else "native")
-            .put("sandbox", if (app.dsh.mobile.engine.Sandbox.isChrootPreferred(ctx)) "chroot" else "seccomp")
+            .put("sandbox", if (app.dsh.mobile.engine.Sandbox.isChrootPreferred(ctx)) "chroot" else "cortex")
             .put("family", opt.family.id)
             .put("flavor", opt.flavor.id)
             .put("display_name", "${opt.displayName} ${opt.versionLabel}")
             .put("libc", opt.libc)
-            .put("pkg_manager", if (opt.pkgManager == LinuxRootfsCatalog.PackageManager.APK) "apk" else "apt")
+            .put("pkg_manager", "apt")
             .put("deployed", env.isDeployed(opt))
             .put("node_present", nodePresent)
             .put("packages_installed", pkgCount)
@@ -171,10 +155,7 @@ object LinuxCap {
 
         val arr = JSONArray()
         LinuxRootfsCatalog.catalog.forEach { opt ->
-            val bytes = when (val src = opt.source) {
-                is LinuxRootfsCatalog.RootfsSource.Bundled -> src.extractedBytes
-                is LinuxRootfsCatalog.RootfsSource.Remote -> src.extractedBytes
-            }
+            val bytes = (opt.source as LinuxRootfsCatalog.RootfsSource.Remote).extractedBytes
             arr.put(
                 JSONObject()
                     .put("family", opt.family.id)
@@ -183,7 +164,7 @@ object LinuxCap {
                     .put("display_name", "${opt.displayName} ${opt.versionLabel}" +
                         if (opt.flavor == LinuxRootfsCatalog.Flavor.BASE) "" else " · ${opt.flavor.label}")
                     .put("libc", opt.libc)
-                    .put("pkg_manager", if (opt.pkgManager == LinuxRootfsCatalog.PackageManager.APK) "apk" else "apt")
+                    .put("pkg_manager", "apt")
                     .put("deployed", env.isDeployed(opt))
                     .put("active", opt.family == active.family && opt.flavor == active.flavor)
                     // ★可用性必须暴露：arm64 缺随包的 x11frsrv/inputd，GUI 形态
@@ -224,7 +205,7 @@ object LinuxCap {
         val obj = runCatching { JSONObject(body) }.getOrNull()
             ?: return 400 to err("invalid json")
         val family = obj.optString("family").ifBlank { null }
-            ?: return 400 to err("missing family", "e.g. {\"family\":\"alpine\"}")
+            ?: return 400 to err("missing family", "e.g. {\"family\":\"ubuntu\"}")
         val flavorId = obj.optString("flavor").ifBlank { LinuxRootfsCatalog.Flavor.BASE.id }
 
         val target = LinuxRootfsCatalog.findExact(family, flavorId)
@@ -249,10 +230,7 @@ object LinuxCap {
         val env = LinuxEnvironmentManager.get(ctx)
         // 磁盘检查只对**未部署**的目标做：已部署的切换不动文件，不需要空间
         if (!env.isDeployed(target)) {
-            val need = when (val src = target.source) {
-                is LinuxRootfsCatalog.RootfsSource.Bundled -> src.extractedBytes
-                is LinuxRootfsCatalog.RootfsSource.Remote -> src.extractedBytes
-            }
+            val need = (target.source as LinuxRootfsCatalog.RootfsSource.Remote).extractedBytes
             // free<=0 表示「探测不到」（不是「真的没了」）：此时不拦，
             // 让部署自己去失败并带上真实原因，比在这里误报 507 更好。
             val free = env.rootfsDir(target).absoluteFile.parentFile?.usableSpace ?: 0L
@@ -411,4 +389,79 @@ object LinuxCap {
             )
             .toString()
     }
+    // ==================== 可选 x86_64 / QEMU 支持 ====================
+
+    private fun qemuHostSupported(): Boolean {
+        val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull()
+        return abi == "arm64-v8a" || abi == "aarch64"
+    }
+
+    /** GET /dev/linux/qemu-amd64 —— 可选 QEMU 支持状态。 */
+    fun qemuAmd64Status(ctx: Context): Pair<Int, String> {
+        // 状态查询与 distros 一样属于部署前也有意义的信息；仍受 LINUX 总开关约束。
+        if (!CapabilityGate.enabled(ctx, CapabilityGate.LINUX)) return deny()
+        val env = LinuxEnvironmentManager.get(ctx)
+        val opt = env.activeOption()
+        val root = env.rootfsDir(opt)
+        val supported = qemuHostSupported()
+        val installed = supported && env.qemuAmd64Ready(opt)
+        return 200 to JSONObject()
+            .put("ok", true)
+            .put("supported", supported)
+            .put("installed", installed)
+            .put("deployed", env.isDeployed(opt))
+            .put("family", opt.family.id)
+            .put("qemu_bin", "/usr/bin/qemu-x86_64")
+            .put("wrapper", "/usr/local/bin/amd64")
+            .put("sysroot", LinuxRootfsCatalog.QEMU_AMD64_SYSROOT)
+            .put("qemu_present", java.io.File(root, "usr/bin/qemu-x86_64").isFile)
+            .put("sysroot_present", java.io.File(root, "opt/dsh-amd64/.dsh-qemu-ready").isFile)
+            .put(
+                "usage",
+                "amd64 /path/to/x86_64-binary [args...]  |  amd64-uname -m"
+            )
+            .put(
+                "limits",
+                JSONArray()
+                    .put("only on arm64 hosts")
+                    .put("no binfmt_misc registration (no root)")
+                    .put("single-process/static x86_64 tools work; guest child exec of x86_64 needs binfmt")
+                    .put("optional: not installed by default; downloads qemu-user + amd64 base (~30MB)")
+            )
+            .toString()
+    }
+
+    /** POST /dev/linux/qemu-amd64/install —— 显式安装可选 QEMU 支持。 */
+    fun qemuAmd64Install(ctx: Context, body: String): Pair<Int, String> {
+        if (!CapabilityGate.can(ctx, CapabilityGate.LINUX)) return deny()
+        val obj = runCatching { JSONObject(body) }.getOrNull()
+            ?: return 400 to err("invalid json")
+        val force = obj.optBoolean("force", false)
+        if (!qemuHostSupported()) {
+            return 409 to JSONObject()
+                .put("ok", false)
+                .put("error", "optional x86_64/QEMU support is only for arm64 hosts")
+                .toString()
+        }
+        val env = LinuxEnvironmentManager.get(ctx)
+        val opt = env.activeOption()
+        if (!env.isDeployed(opt)) {
+            return 409 to JSONObject()
+                .put("ok", false)
+                .put("error", "container not deployed")
+                .put("hint", "call POST /dev/linux/deploy first")
+                .toString()
+        }
+        CapabilityGate.audit(ctx, "dev.linux.qemu_amd64.install:force=$force")
+        val r = env.ensureQemuAmd64(force = force)
+        return (if (r.ok) 200 else 409) to JSONObject()
+            .put("ok", r.ok)
+            .put("detail", r.detail)
+            .put("family", opt.family.id)
+            .put("wrapper", "/usr/local/bin/amd64")
+            .put("sysroot", LinuxRootfsCatalog.QEMU_AMD64_SYSROOT)
+            .put("raw_output", r.raw.takeLast(8000))
+            .toString()
+    }
+
 }

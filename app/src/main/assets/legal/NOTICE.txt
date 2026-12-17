@@ -26,14 +26,28 @@ Harness Pocket includes code derived from the following MIT-licensed projects:
 The rest of Harness Pocket (this app) remains under the repository's top-level LICENSE.
 
 --------------------------------------------------------------------------------
-专有组件
+Cortex v1.28.0 根免劳动态链接器运行时
 --------------------------------------------------------------------------------
 
-app/src/main/cpp/dsh_alpine.c（容器运行器）**不适用**本仓库的 MIT 许可，
-为专有软件（All rights reserved）。许可正本与完整文档见独立仓库：
+Linux Workspace 的容器运行时借鉴并使用了 Cortex Terminal v1.28.0 的
+LD_PRELOAD rootless glibc hook 运行时（Apache License 2.0）。
 
-  https://github.com/Soodok/dsh-linux-runtime
+上游仓库: https://github.com/ssfuisu/cortex
+发布版本: v1.28.0（tag 提交 1a855c5e593c371a5487011bb4e673206d8d2783）
 
-它允许阅读、学习、在 issue/PR 中引用讨论、随官方 App 编译运行、复现性能数据；
-禁止复制、修改、再分发、并入其他产品、做竞品。贡献者不得向该文件引入任何
-GPL/AGPL 代码（含 TAWC、PRoot、QEMU）—— 一旦混入，专有条款即刻失效。
+随包二进制资产 libcortex-hook-arm64.so 为本树基于 Cortex v1.28.0 源码重建
+（含 本地修复，见 third_party/cortex/README.md「Local modifications」，
+Apache-2.0 条款下作出并注明）。devpkgs overlay 资产来自 Cortex v1.28.0 官方
+arm64 release APK:
+- app/src/main/assets/linux/libcortex-hook-arm64.so
+- app/src/main/assets/linux/devpkgs-arm64.tar.gz
+
+对应源码与许可证保留在 third_party/cortex/（LICENSE 为 Apache-2.0）。
+Harness Pocket 侧适配位于 app/src/main/java/app/dsh/mobile/engine/Cortex*.kt 与
+LinuxCortexRuntime.kt，以及 app/src/main/java/app/dsh/mobile/engine/（运行时接线）。
+未引入 Cortex 的终端界面、桌面、SSH、更新器、root/chroot 模式或 tsu 通道。
+
+本项目自己的启动脚本 app/src/main/assets/linux/dsh_linux.sh 与本仓库其余代码
+仍按根目录 LICENSE（MIT）发布。
+
+原专有容器运行器 dsh_alpine.c 已从本仓库移除，不再随包分发。

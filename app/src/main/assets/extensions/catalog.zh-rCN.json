@@ -212,33 +212,35 @@
       "iconRes": "ic_ext_perl"
     },
     {
-      "id": "zig",
-      "name": "Zig",
+      "id": "mono",
+      "name": "Mono",
       "category": "语言运行时",
       "categoryKey": "lang",
-      "desc": "Zig 0.14 — also usable as a C/C++ cross-compiler (zig cc)",
+      "desc": "Mono 运行时 + C# 编译器（mono / mcs / csc），Il2CppDumper 这类逆向工具的地基",
       "bins": [
-        "zig"
+        "mono",
+        "mcs",
+        "csc"
       ],
       "packages": [
-        "zig"
+        "mono",
+        "mono-libs"
       ],
-      "iconRes": "ic_ext_zig"
+      "iconRes": "ic_ext_mono"
     },
     {
-      "id": "bun",
-      "name": "Bun",
+      "id": "dotnet",
+      "name": ".NET 8 SDK",
       "category": "语言运行时",
       "categoryKey": "lang",
-      "desc": "Bun 1.4 —— JavaScript/TypeScript 运行时与打包器，可直接替换 Node.js 且快得多（bun / bunx）",
+      "desc": ".NET 8 LTS SDK（dotnet 命令）：编译运行 C# / F# / VB 项目、发布自包含二进制",
       "bins": [
-        "bun",
-        "bunx"
+        "dotnet"
       ],
       "packages": [
-        "bun"
+        "dotnet-sdk-8.0"
       ],
-      "iconRes": "ic_ext_bun"
+      "iconRes": "ic_ext_dotnet"
     },
     {
       "id": "clang",
@@ -340,7 +342,7 @@
       "name": "Android 构建工具",
       "category": "编译构建",
       "categoryKey": "build",
-      "desc": "aapt / aapt2 / apksigner / gradle / d8 — 在手机上编译 dex、打包、签名 APK",
+      "desc": "aapt / aapt2 / apksigner / gradle / zipalign —— 资源编译、APK 打包与签名；d8/r8 由 R8 条目提供",
       "bins": [
         "aapt",
         "aapt2",
@@ -409,7 +411,7 @@
       "name": "Autoconf / Automake / Libtool",
       "category": "编译构建",
       "categoryKey": "build",
-      "desc": "The classic ./configure && make toolchain for C/C++ projects",
+      "desc": "Autoconf / Automake / Libtool 构建工具；Ubuntu 配方同时安装 libtool-bin",
       "bins": [
         "autoconf",
         "automake",
@@ -443,7 +445,7 @@
       "name": "Ninja",
       "category": "编译构建",
       "categoryKey": "build",
-      "desc": "Ninja 构建系统；meson 本体 Termux 未打包（Linux 模式下从 Alpine 装）",
+      "desc": "Ninja 构建系统；Ubuntu 配方会同时安装 meson",
       "bins": [
         "ninja"
       ],
@@ -487,7 +489,7 @@
       "name": "C/C++ Dev Headers",
       "category": "编译构建",
       "categoryKey": "build",
-      "desc": "C/C++ 头文件：openssl + zlib + Android NDK sysroot（含 stdio.h 等基础头）",
+      "desc": "C/C++ 开发头文件：OpenSSL、zlib、libc、XML、XSLT、压缩库、SQLite 与 readline",
       "bins": [
         "openssl"
       ],
@@ -514,130 +516,90 @@
       "iconRes": "ic_ext_nasm"
     },
     {
-      "id": "sqlite",
-      "name": "SQLite",
-      "category": "系统与多媒体",
-      "categoryKey": "media",
-      "desc": "sqlite3 命令行，本地数据库查询与调试",
+      "id": "r8",
+      "name": "R8 / D8 / Retrace",
+      "category": "编译构建",
+      "categoryKey": "build",
+      "desc": "Google R8 9.6.3 提供的 Android DEX 编译器 d8、优化/混淆器 r8 与堆栈还原 retrace",
       "bins": [
-        "sqlite3"
+        "d8",
+        "r8",
+        "retrace"
       ],
       "packages": [
-        "sqlite"
+        "dsh-script:r8"
       ],
-      "iconRes": "ic_ext_sqlite"
+      "iconRes": "ic_ext_android_buildtools",
+      "linuxOnly": true
     },
     {
-      "id": "ffmpeg",
-      "name": "FFmpeg",
-      "category": "系统与多媒体",
-      "categoryKey": "media",
-      "desc": "音视频转码/剪辑/抽帧全套（ffmpeg/ffprobe）",
-      "bins": [
-        "ffmpeg",
-        "ffprobe"
-      ],
+      "id": "android-platform-34",
+      "name": "Android SDK Platform 34",
+      "category": "编译构建",
+      "categoryKey": "build",
+      "desc": "Android 14（API 34）平台：编译 Android 应用所需的 android.jar",
+      "bins": [],
       "packages": [
-        "ffmpeg"
+        "dsh-script:android-platform-34"
       ],
-      "iconRes": "ic_ext_ffmpeg"
+      "iconRes": "ic_ext_android_buildtools",
+      "linuxOnly": true
     },
     {
-      "id": "imagemagick",
-      "name": "ImageMagick",
-      "category": "系统与多媒体",
-      "categoryKey": "media",
-      "desc": "图片格式转换/缩放/合成（magick 命令）",
-      "bins": [
-        "magick",
-        "convert"
-      ],
+      "id": "android-platform-35",
+      "name": "Android SDK Platform 35",
+      "category": "编译构建",
+      "categoryKey": "build",
+      "desc": "Android 15（API 35）平台：编译 Android 应用所需的 android.jar",
+      "bins": [],
       "packages": [
-        "imagemagick"
+        "dsh-script:android-platform-35"
       ],
-      "iconRes": "ic_ext_imagemagick"
+      "iconRes": "ic_ext_android_buildtools",
+      "linuxOnly": true
     },
     {
-      "id": "openssh",
-      "name": "OpenSSH",
-      "category": "系统与多媒体",
-      "categoryKey": "media",
-      "desc": "ssh/scp/sftp 客户端，连接远程服务器与 git 远端",
-      "bins": [
-        "ssh",
-        "scp"
-      ],
+      "id": "android-platform-36",
+      "name": "Android SDK Platform 36",
+      "category": "编译构建",
+      "categoryKey": "build",
+      "desc": "Android 16（API 36）平台：编译 Android 应用所需的 android.jar",
+      "bins": [],
       "packages": [
-        "openssh"
+        "dsh-script:android-platform-36"
       ],
-      "iconRes": "ic_ext_openssh"
+      "iconRes": "ic_ext_android_buildtools",
+      "linuxOnly": true
     },
     {
-      "id": "android-tools",
-      "name": "ADB / Fastboot",
-      "category": "系统与多媒体",
-      "categoryKey": "media",
-      "desc": "adb / fastboot 客户端（配合 Root 模式可本机自调 adb）",
+      "id": "android-ndk",
+      "name": "Android NDK r31-beta1（ARM64）",
+      "category": "编译构建",
+      "categoryKey": "build",
+      "desc": "ARM64 宿主的 Android NDK r31-beta1：提供 clang、sysroot、libc++ 与 ndk-build，用于编译原生 .so",
       "bins": [
-        "adb",
-        "fastboot"
+        "ndk-build"
       ],
       "packages": [
-        "android-tools"
+        "dsh-script:android-ndk"
       ],
-      "iconRes": "ic_ext_android_tools"
+      "iconRes": "ic_ext_android_buildtools",
+      "linuxOnly": true
     },
     {
-      "id": "vim",
-      "name": "Vim",
-      "category": "系统与多媒体",
-      "categoryKey": "media",
-      "desc": "终端编辑器完整版（语法高亮/多缓冲），替代 toybox vi",
+      "id": "qemu-amd64",
+      "name": "QEMU x86_64 用户态模拟",
+      "category": "编译构建",
+      "categoryKey": "build",
+      "desc": "可选 qemu-user + 最小 x86_64 sysroot；提供 amd64 显式包装，不注册 binfmt_misc，不需要 root",
       "bins": [
-        "vim"
+        "amd64"
       ],
       "packages": [
-        "vim"
+        "dsh-script:qemu-amd64"
       ],
-      "iconRes": "ic_ext_vim"
-    },
-    {
-      "id": "llama-cpp",
-      "name": "llama.cpp（本地推理）",
-      "category": "系统与多媒体",
-      "categoryKey": "media",
-      "desc": "本地大模型/嵌入推理（llama-server、llama-cli）—— 驱动端侧快速决策层",
-      "bins": [
-        "llama-server",
-        "llama-cli",
-        "llama-embedding"
-      ],
-      "packages": [
-        "llama-cpp"
-      ],
-      "iconRes": "ic_ext_llama"
-    },
-    {
-      "id": "media-tools",
-      "name": "Media toolkit",
-      "category": "系统与多媒体",
-      "categoryKey": "media",
-      "desc": "mpv / sox / yt-dlp / mediainfo / ffmpegthumbnailer —— 播放、转换、探测、抓取媒体",
-      "bins": [
-        "mpv",
-        "sox",
-        "yt-dlp",
-        "ffmpegthumbnailer",
-        "mediainfo"
-      ],
-      "packages": [
-        "mpv",
-        "sox",
-        "python-yt-dlp",
-        "ffmpegthumbnailer",
-        "mediainfo"
-      ],
-      "iconRes": "ic_ext_mediakit"
+      "iconRes": "ic_ext_android_buildtools",
+      "linuxOnly": true
     },
     {
       "id": "gdb",
@@ -839,29 +801,11 @@
       "iconRes": "ic_ext_ltrace"
     },
     {
-      "id": "net-tools",
-      "name": "Packet & socket tools",
-      "category": "逆向分析",
-      "categoryKey": "reverse",
-      "desc": "nmap + socat + netcat：端口扫描、原始套接字与转发管道",
-      "bins": [
-        "nmap",
-        "socat",
-        "netcat-openbsd"
-      ],
-      "packages": [
-        "nmap",
-        "socat",
-        "netcat-openbsd"
-      ],
-      "iconRes": "ic_ext_nettools"
-    },
-    {
       "id": "apk-reverse",
       "name": "APK reverse suite",
       "category": "逆向分析",
       "categoryKey": "reverse",
-      "desc": "apktool + jadx + dex2jar 共用一份 JDK：解资源、反编译 Java、dex 转 jar",
+      "desc": "apktool + smali/baksmali + Procyon 反编译器；jadx、dex2jar、CFR、Vineflower 为独立条目",
       "bins": [
         "apktool",
         "jadx",
@@ -876,37 +820,131 @@
       "iconRes": "ic_ext_apkreverse"
     },
     {
-      "id": "cross-arm-none-eabi",
-      "name": "ARM Cortex-M toolchain",
-      "category": "交叉编译",
-      "categoryKey": "cross",
-      "desc": "gcc-arm-none-eabi + openocd：ARM Cortex-M 裸机开发（仅 Linux 模式）",
+      "id": "jadx",
+      "name": "JADX",
+      "category": "逆向分析",
+      "categoryKey": "reverse",
+      "desc": "jadx 1.5.7 CLI：将 APK/DEX 反编译为 Java，并可查看 smali 与资源",
       "bins": [
-        "arm-none-eabi-gcc",
-        "openocd"
+        "jadx"
       ],
       "packages": [
-        "gcc-arm-none-eabi",
-        "openocd"
+        "dsh-script:jadx"
       ],
-      "iconRes": "ic_ext_cross_arm",
+      "iconRes": "ic_ext_apkreverse",
       "linuxOnly": true
     },
     {
-      "id": "cross-aarch64-elf",
-      "name": "AArch64 bare-metal toolchain",
-      "category": "交叉编译",
-      "categoryKey": "cross",
-      "desc": "gcc-aarch64-none-elf + dtc：AArch64 裸机与设备树（仅 Linux 模式）",
+      "id": "dex2jar",
+      "name": "dex2jar",
+      "category": "逆向分析",
+      "categoryKey": "reverse",
+      "desc": "dex2jar 2.4：将 classes.dex 转为 Java JAR，供 Java 反编译器使用",
       "bins": [
-        "aarch64-none-elf-gcc",
-        "dtc"
+        "d2j-dex2jar"
       ],
       "packages": [
-        "gcc-aarch64-none-elf",
-        "dtc"
+        "dsh-script:dex2jar"
       ],
-      "iconRes": "ic_ext_cross_aarch64",
+      "iconRes": "ic_ext_apkreverse",
+      "linuxOnly": true
+    },
+    {
+      "id": "cfr",
+      "name": "CFR 反编译器",
+      "category": "逆向分析",
+      "categoryKey": "reverse",
+      "desc": "CFR 0.152 Java 反编译器：命令行反编译 class 文件与 JAR",
+      "bins": [
+        "cfr"
+      ],
+      "packages": [
+        "dsh-script:cfr"
+      ],
+      "iconRes": "ic_ext_apkreverse",
+      "linuxOnly": true
+    },
+    {
+      "id": "vineflower",
+      "name": "Vineflower 反编译器",
+      "category": "逆向分析",
+      "categoryKey": "reverse",
+      "desc": "Vineflower 1.12.0 Java 反编译器：Fernflower 的现代分支，用于 class/JAR 分析",
+      "bins": [
+        "vineflower"
+      ],
+      "packages": [
+        "dsh-script:vineflower"
+      ],
+      "iconRes": "ic_ext_apkreverse",
+      "linuxOnly": true
+    },
+    {
+      "id": "bundletool",
+      "name": "bundletool",
+      "category": "逆向分析",
+      "categoryKey": "reverse",
+      "desc": "bundletool 1.18.3：构建、检查与解包 Android App Bundle 与 APK 集",
+      "bins": [
+        "bundletool"
+      ],
+      "packages": [
+        "dsh-script:bundletool"
+      ],
+      "iconRes": "ic_ext_apkreverse",
+      "linuxOnly": true
+    },
+    {
+      "id": "apkeditor",
+      "name": "APKEditor",
+      "category": "逆向分析",
+      "categoryKey": "reverse",
+      "desc": "APKEditor 1.4.9：检查并编辑 APK 资源、manifest 与 split 包",
+      "bins": [
+        "apkeditor"
+      ],
+      "packages": [
+        "dsh-script:apkeditor"
+      ],
+      "iconRes": "ic_ext_apkreverse",
+      "linuxOnly": true
+    },
+    {
+      "id": "android-python",
+      "name": "Android Python 逆向工具库",
+      "category": "逆向分析",
+      "categoryKey": "reverse",
+      "desc": "Ubuntu 的 Android/ELF 分析库：androguard、pyelftools、capstone、unicorn 与 keystone",
+      "bins": [
+        "python3",
+        "androguard"
+      ],
+      "packages": [
+        "python3",
+        "python3-pip",
+        "python3-venv",
+        "python3-pyelftools",
+        "python3-capstone",
+        "python3-unicorn",
+        "python3-keystone",
+        "androguard"
+      ],
+      "iconRes": "ic_ext_python",
+      "linuxOnly": true
+    },
+    {
+      "id": "lief",
+      "name": "LIEF Python 库",
+      "category": "逆向分析",
+      "categoryKey": "reverse",
+      "desc": "LIEF 1.0.0：在 Python 中解析、修改和重构 ELF/PE/APK 结构",
+      "bins": [
+        "python3"
+      ],
+      "packages": [
+        "dsh-script:lief"
+      ],
+      "iconRes": "ic_ext_python",
       "linuxOnly": true
     },
     {
@@ -942,25 +980,11 @@
       "iconRes": "ic_ext_clitools"
     },
     {
-      "id": "shell-prompt",
-      "name": "Shell prompt",
-      "category": "终端工具",
-      "categoryKey": "cli",
-      "desc": "starship：跨 shell 的高速提示符，带 git 状态与语言版本",
-      "bins": [
-        "starship"
-      ],
-      "packages": [
-        "starship"
-      ],
-      "iconRes": "ic_ext_prompt"
-    },
-    {
       "id": "uv",
       "name": "uv (fast Python installer)",
       "category": "终端工具",
       "categoryKey": "cli",
-      "desc": "uv：装 Python 包比 pip 快 10~100 倍，还能管理独立工具环境",
+      "desc": "uv：快速安装 Python 包并管理隔离工具环境（Ubuntu 配方使用 ARM64 Linux 二进制）",
       "bins": [
         "uv",
         "uvx"
@@ -975,7 +999,7 @@
       "name": "Python packaging",
       "category": "终端工具",
       "categoryKey": "cli",
-      "desc": "poetry + pipx：项目依赖管理与隔离的 CLI 工具安装（仅 Linux 模式）",
+      "desc": "poetry + pipx：项目依赖管理与隔离的 CLI 工具安装（Ubuntu Linux 模式）",
       "bins": [
         "poetry",
         "pipx"
@@ -988,102 +1012,35 @@
       "linuxOnly": true
     },
     {
-      "id": "net-tunnel",
-      "name": "Tunnel & relay",
-      "category": "网络与组网",
-      "categoryKey": "net",
-      "desc": "WireGuard / n2n / frp —— 建私有虚拟网络或把本地端口映射出去，要 root 才能开 /dev/net/tun",
+      "id": "android-l10n",
+      "name": "Android 汉化工具集",
+      "category": "终端工具",
+      "categoryKey": "cli",
+      "desc": "APK 汉化常用的翻译与文本工具：translate-toolkit、polib、Babel、lxml、gettext、xmllint 与 csvkit",
       "bins": [
-        "wg",
-        "wg-quick",
-        "edge",
-        "supernode",
-        "frpc",
-        "frps"
+        "pot2po",
+        "xgettext",
+        "xmllint",
+        "dos2unix",
+        "xmlstarlet",
+        "csvcut"
       ],
       "packages": [
-        "wireguard-tools",
-        "n2n",
-        "frp"
+        "translate-toolkit",
+        "python3-polib",
+        "python3-babel",
+        "python3-lxml",
+        "python3-bs4",
+        "python3-openpyxl",
+        "python3-pandas",
+        "csvkit",
+        "dos2unix",
+        "gettext",
+        "libxml2-utils",
+        "xmlstarlet"
       ],
-      "iconRes": "ic_ext_tunnel",
-      "rootOnly": true
-    },
-    {
-      "id": "net-cloudflared",
-      "name": "Cloudflare Tunnel",
-      "category": "网络与组网",
-      "categoryKey": "net",
-      "desc": "cloudflared：不用开端口就把本地服务挂到公网域名（仅 Termux 模式）",
-      "bins": [
-        "cloudflared"
-      ],
-      "packages": [
-        "cloudflared"
-      ],
-      "iconRes": "ic_ext_cloudflared"
-    },
-    {
-      "id": "vpn-client",
-      "name": "VPN clients",
-      "category": "网络与组网",
-      "categoryKey": "net",
-      "desc": "tailscale / nebula / openvpn / openconnect —— 网状 VPN 与企业 VPN 客户端（仅 Linux 模式，要 root 开 tun）",
-      "bins": [
-        "tailscale",
-        "nebula",
-        "openvpn",
-        "openconnect"
-      ],
-      "packages": [
-        "tailscale",
-        "nebula",
-        "openvpn",
-        "openconnect"
-      ],
-      "iconRes": "ic_ext_vpn",
-      "linuxOnly": true,
-      "rootOnly": true
-    },
-    {
-      "id": "net-capture",
-      "name": "Packet capture",
-      "category": "网络与组网",
-      "categoryKey": "net",
-      "desc": "tcpdump / tshark / iftop / nethogs / mtr —— 抓包与按进程看谁在吃流量（仅 Linux 模式，要 root）",
-      "bins": [
-        "tcpdump",
-        "tshark",
-        "iftop",
-        "nethogs",
-        "mtr"
-      ],
-      "packages": [
-        "tcpdump",
-        "tshark",
-        "iftop",
-        "nethogs",
-        "mtr"
-      ],
-      "iconRes": "ic_ext_capture",
-      "linuxOnly": true,
-      "rootOnly": true
-    },
-    {
-      "id": "net-bench",
-      "name": "Network diagnostics",
-      "category": "网络与组网",
-      "categoryKey": "net",
-      "desc": "iperf3 + traceroute：实测带宽，并追踪到目标主机每一跳",
-      "bins": [
-        "iperf3",
-        "traceroute"
-      ],
-      "packages": [
-        "iperf3",
-        "traceroute"
-      ],
-      "iconRes": "ic_ext_netbench"
+      "iconRes": "ic_ext_clitools",
+      "linuxOnly": true
     }
   ]
 }

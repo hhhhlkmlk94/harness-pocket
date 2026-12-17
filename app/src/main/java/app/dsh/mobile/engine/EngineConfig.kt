@@ -2298,129 +2298,57 @@ object EngineConfig {
     /** 原生 PTY 助手文件名（APK 内为 lib<name>.so，落盘后去掉 lib 前缀与扩展名） */
     private const val PTY_HELPER_NAME = "dsh_pty_exec"
 
-    // ==================== Linux 运行器（免 root seccomp 容器）====================
+    // ==================== Linux 运行器（Cortex LD_PRELOAD 运行时）====================
 
     /**
-     * 把 Linux 用户态运行器从 APK 落到 `filesDir/linux/runner/dsh_alpine`。
-     *
-     * 与 [deployPtyHelper] 同一套理由与做法（读 APK 而不是 nativeLibraryDir，
-     * 按字节长度做幂等判据），但落点不同：它属于 Linux 工作区而不是 engine。
-     *
-     * ⚠️ 这个二进制是 **freestanding 静态 ET_EXEC、固定基址 0x2000000000**：
-     * 它用 seccomp BPF 比对 `instruction_pointer` 来识别自己的裸 svc 桩，
-     * 地址若随 ASLR 变化，白名单就失效（整个方案崩掉）。所以构建时必须
-     * `-Wl,--image-base=0x2000000000 -Wl,-no-pie`，见 src/main/cpp/CMakeLists.txt。
-     * 校验时用 [isFixedBaseLinuxRunner] 复核，避免将来构建配置被动过还悄悄发布。
+     * 把 Cortex 启动脚本从 APK 落到 `filesDir/linux/runner/dsh_linux`。
+     * 脚本启动 Ubuntu 的 ld.so 并预加载 Cortex hook，旧 seccomp loader 已移除。
+     * 用内容和执行位做幂等判据；路径与 [deployPtyHelper] 同属 filesDir 内的可执行文件。
      *
      * @return 落盘后的文件；APK 里没有该条目时返回 null
      */
     fun deployLinuxRunner(ctx: android.content.Context): File? {
         val dir = File(File(ctx.filesDir, "linux").apply { mkdirs() }, "runner").apply { mkdirs() }
         val dst = File(dir, LINUX_RUNNER_NAME)
-        val apk = ctx.applicationInfo.sourceDir ?: return null
-
-        // ★已部署且 APK 没变时，不再打开 APK。
-        //
-        // 原来每次冷启都要 `ZipFile(apk)` 打开那个 28.5MB 的 base.apk 找到
-        // `lib/arm64-v8a/libdsh_alpine.so` 的 entry 只为读它的 size，
-        // 判断要不要重推。实测 150~250ms，而判据可以缓存：APK 在进程生命周期内
-        // 不会变（被更新时进程早已重启）。指纹取 (APK 长度, APK mtime)，
-        // 任一变化即失效，走原校验。
-        val apkFile = File(apk)
-        val apkLen = apkFile.length()
-        val apkMtime = runCatching { apkFile.lastModified() }.getOrDefault(0L)
-        val cached = runnerStamp
-        if (cached != null && dst.isFile && dst.canExecute() &&
-            cached.first == apkLen && cached.second == apkMtime && cached.third == dst.length()
-        ) {
-            return dst
-        }
-
-        val want = runCatching {
-            java.util.zip.ZipFile(apk).use { zf ->
-                zf.entries().asSequence()
-                    .firstOrNull { it.name.endsWith("/lib$LINUX_RUNNER_NAME.so") }
-                    ?.size ?: -1L
-            }
-        }.getOrDefault(-1L)
-        if (want <= 0L) {
-            Log.w(TAG, "linux runner missing in APK — Linux workspace unavailable")
+        val bytes = runCatching {
+            ctx.assets.open(LinuxCortexRuntime.RUNNER_ASSET).use { it.readBytes() }
+        }.getOrNull() ?: run {
+            Log.w(TAG, "linux runner asset missing — Linux workspace unavailable")
             return null
         }
-
-        // ★v1.7.8：只比长度会漏掉「等长但内容变了」的 loader。
-        //   dsh_alpine.c 的改动常常是等长替换（把 4 处 PATH 字面量换成宏、再加一行
-        //   #define），重编出来的 .so 字节数可以完全一样 —— 于是这里判 upToDate、
-        //   不覆盖，容器里永远跑着旧 loader。此时「源码改了、.so 也重编了」全对得上，
-        //   只有真机行为不对（本次实测踩到：PATH 修完仍 `scr: not found`）。
-        //   补一条时间判据：部署产物必须不早于 APK 本身。
-        val upToDate = dst.isFile && dst.length() == want && dst.canExecute() &&
-            dst.lastModified() >= apkMtime
-        if (upToDate) {
-            runnerStamp = Triple(apkLen, apkMtime, dst.length())
-            return dst
-        }
-
-        // 覆盖前先删：旧版本可能正被运行中的容器占用（Text file busy）
+        val same = dst.isFile && dst.canExecute() && dst.length() == bytes.size.toLong() &&
+            runCatching { dst.readBytes().contentEquals(bytes) }.getOrDefault(false)
+        if (same) return dst
         runCatching { dst.delete() }
-        java.util.zip.ZipFile(apk).use { zf ->
-            val e = zf.entries().asSequence()
-                .firstOrNull { it.name.endsWith("/lib$LINUX_RUNNER_NAME.so") } ?: return null
-            zf.getInputStream(e).use { ins ->
-                dst.outputStream().use { ins.copyTo(it) }
-            }
+        val written = runCatching { dst.writeBytes(bytes) }.isSuccess
+        if (!written) {
+            Log.e(TAG, "linux runner write failed: ${dst.absolutePath}")
+            return null
         }
         dst.setReadable(true, false)
         dst.setExecutable(true, false)
-        runnerStamp = Triple(apkLen, apkMtime, dst.length())
         Log.i(TAG, "linux runner deployed: ${dst.absolutePath} (${dst.length()} bytes)")
         return dst
     }
 
     /**
-     * 复核运行器确实是**固定基址的 ET_EXEC**。
-     *
-     * 只读 ELF 头前 32 字节，不解析段表：`e_type`（偏移 16，小端 2 字节）必须是
-     * 2（ET_EXEC）而不是 3（ET_DYN / PIE）；`e_entry`（偏移 24，8 字节）必须落在
-     * `[LINUX_RUNNER_BASE, LINUX_RUNNER_BASE + 1MB)`。
-     *
-     * 为什么必须复核：这两个属性由构建配置保证，任何人不小心删掉
-     * `-Wl,--image-base` 或加上 `-pie`，产物仍能编译、仍能启动小命令，
-     * 但**运行一段时间后会在某个 handler 里莫名崩溃**——排查成本极高。
-     * 在部署期一次性拒绝，比线上随机崩溃好得多。
+     * The deployed launcher is a small shell wrapper that starts Ubuntu's ld.so
+     * with the Cortex preload hook. Verify the marker instead of the old ELF
+     * fixed-base invariant (the seccomp loader has been removed).
      */
-    fun isFixedBaseLinuxRunner(f: File): Boolean {
-        if (!f.isFile || f.length() < 64) return false
+    fun isLinuxRunner(f: File): Boolean {
+        if (!f.isFile || f.length() == 0L) return false
         return runCatching {
-            f.inputStream().use { ins ->
-                val h = ByteArray(32)
-                if (ins.read(h) < 32) return@use false
-                if (h[0] != 0x7F.toByte() || h[1] != 'E'.code.toByte() ||
-                    h[2] != 'L'.code.toByte() || h[3] != 'F'.code.toByte()
-                ) return@use false
-                if (h[4].toInt() != 2) return@use false          // ELFCLASS64
-                val type = (h[16].toInt() and 0xFF) or ((h[17].toInt() and 0xFF) shl 8)
-                if (type != 2) return@use false                   // 必须 ET_EXEC
-                var entry = 0L
-                for (i in 0 until 8) entry = entry or ((h[24 + i].toLong() and 0xFF) shl (8 * i))
-                entry >= LINUX_RUNNER_BASE && entry < LINUX_RUNNER_BASE + 0x100000L
-            }
+            f.readText().lineSequence().take(4).any { it.contains("dsh-linux-runner-cortex-v1") }
         }.getOrDefault(false)
     }
 
     /**
-     * 在 Linux 容器内执行命令的完整 argv 前缀。
-     *
-     * 用法示例（执行 rootfs 内的 `node --version`）：
-     * ```
-     * buildList {
-     *     addAll(EngineConfig.linuxContainerArgv(ctx, rootfs))
-     *     add("/usr/bin/node"); add("--version")
-     * }
-     * ```
-     *
-     * 参数契约（dsh-alpine 的 CLI）：`dsh_alpine ROOTFS INTERP GUEST ...`，
-     * 其中 ROOTFS 是宿主绝对路径、INTERP 与 GUEST 是 rootfs 内路径。
+     * 在 Linux 容器内执行命令的完整 argv 前缀：
+     * `dsh_linux ROOTFS INTERP GUEST ...`（ROOTFS 为宿主绝对路径，
+     * INTERP/GUEST 为 rootfs 内路径）。旧 `-m guest:host` 选项仍被包装器接受，
+     * 但真正的 /eng /ws /dsh 别名由 [LinuxCortexRuntime.ensureAlias] 以 rootfs
+     * 内符号链接落地；/data 与 /storage 由 Cortex hook 直接透传。
      */
     fun linuxContainerArgv(
         ctx: android.content.Context,
@@ -2428,91 +2356,29 @@ object EngineConfig {
         interp: String = LINUX_DEFAULT_INTERP,
     ): List<String> {
         val runner = File(File(File(ctx.filesDir, "linux"), "runner"), LINUX_RUNNER_NAME)
-        // ★必须带上 /data/data 这条 bind，否则「执行器跑的容器」与「引擎跑的
-        //   容器」看到的是两套文件系统（v1.6.18）。
-        //
-        // 背景：引擎启动走 [LinuxEngineLauncher.buildEngineArgv]，那里有完整的
-        // buildBinds()（/eng /ws /dsh + /data/data /data/user /storage 等十几条）。
-        // 但 LinuxContainerRunner.shell() 走的是**这个函数**，原来只返回三个参数
-        // （runner rootfs interp），一条 bind 都没有。
-        //
-        // 后果是「按宿主路径传参」在两条路径上一条通一条不通：
-        //   LinuxActivity.startFrameServer() 传 /data/data/<pkg>/files/dshframe.bin
-        //   → 引擎那条路能写（有 bind）
-        //   → runner.shell() 这条路容器里根本没有 /data/data → 写失败
-        //   实测（模拟器 dsh34）：captureCompositor() 报 WLSHOT_NOSTART，
-        //   /tmp/wlshot.log 里是
-        //     FAIL open /data/data/app.dsh.mobile/files/dshframe.bin: No such file
-        //   而产线注释还写着「该目录已由 buildBinds 映射进容器」—— 那句对
-        //   shell() 这条路从来不成立。
-        //
-        // 修法：把 LinuxActivity 真正需要的那一条挂上。只挂 /data/data 而不是
-        // 整个 buildBinds()：
-        //   · buildBinds 需要 Context 里的工作区/外置存储判断，且那条表是给
-        //     「引擎要访问用户工作区」设计的；
-        //   · 执行器只被 App 自己调用来跑安装/帧服务/诊断，它的用途就是操作
-        //     私有目录，挂私有根足够且最小。
-        // 需要更多路径时再逐条加，不要整表复制 —— 两处表迟早会分叉。
-        //
-        // v1.7.8 复查追加第二条：引擎根 /eng。
-        //
-        // 这条是给 `dev linux exec` 用的（LinuxCap.exec -> LinuxContainerRunner）。
-        // 门脚本（scr / dev / loop / notify…）都装在 engineRoot/bin，而容器内
-        // PATH 首位是 /eng/bin —— 但此前执行器这条路既不挂 /eng，PATH 里也没有
-        // /eng/bin，于是 `dev linux exec "scr dump"` 一律 127: scr: not found，
-        // 用户看到的却是「门脚本坏了」。引擎自己那条路有 /eng（buildBinds 第一条），
-        // 所以同一个命令「AI 直接跑」与「AI 让容器跑」表现不同，很难定位。
-        //
-        // 仍然只挂这两条，不整表复制：执行器的用途是安装/帧服务/诊断 + 门脚本，
-        // 不需要用户工作区（那由引擎侧的 buildBinds 负责）。
-        val priv = File("/data/data")
-        val binds = if (priv.isDirectory) listOf("-m", "/data/data:/data/data") else emptyList()
-        val eng = engineRoot(ctx)
-        val engBind =
-            if (eng.isDirectory) listOf("-m", "/eng:" + eng.absolutePath) else emptyList()
-        return listOf(runner.absolutePath) + binds + engBind + listOf(rootfs.absolutePath, interp)
+        if (rootfs.isDirectory) {
+            LinuxCortexRuntime.ensureAliases(ctx, rootfs)
+        }
+        return listOf(runner.absolutePath, rootfs.absolutePath, interp)
     }
 
     /**
-     * 当前发行版的动态链接器在 rootfs 内的路径。
-     *
-     * 函数名保留历史（`linuxMuslInterp`），但现在**跟随当前发行版**：Alpine 返回
-     * musl 的 `ld-musl-*`，Ubuntu 返回 glibc 的 `ld-linux-*`。用错的话容器连
-     * 第一个程序都起不来（musl interp 加载 glibc 二进制报 `LOADER: preload FAIL`）。
-     *
-     * 保留旧名是为了不动全部调用点（容器执行器、引擎启动器、终端都用它）。
-     * 新代码建议直接用 `LinuxRootfsCatalog.active(ctx).interpPath`。
+     * 当前 rootfs 的动态链接器路径。函数名保留历史（`linuxMuslInterp`）以免
+     * 改动全部调用点；现在只提供 Ubuntu 24.04 / glibc 2.39，正常返回
+     * `LinuxRootfsCatalog.active(ctx).interpPath`，目录未初始化时回落到同一路径。
      */
     fun linuxMuslInterp(ctx: android.content.Context): String {
         val opt = runCatching { LinuxRootfsCatalog.active(ctx) }.getOrNull()
         if (opt != null) return opt.interpPath
-        // 目录尚未初始化（极早启动路径）时退回 Alpine 默认值
-        return if (deviceAbiIsArm64()) "/lib/ld-musl-aarch64.so.1" else "/lib/ld-musl-x86_64.so.1"
+        return LINUX_DEFAULT_INTERP
     }
 
-    private fun deviceAbiIsArm64(): Boolean {
-        val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
-        return abi == "arm64-v8a" || abi == "aarch64"
-    }
 
-    /** 运行器文件名（APK 内为 lib<name>.so） */
-    private const val LINUX_RUNNER_NAME = "dsh_alpine"
+    /** 运行器文件（assets/linux/dsh_linux.sh 部署到 filesDir 后的名字） */
+    private const val LINUX_RUNNER_NAME = "dsh_linux"
 
-    /**
-     * 运行器部署指纹：(APK 长度, APK mtime, 已部署文件长度)。
-     *
-     * 用于跳过「打开 APK 找 entry」这一步 —— 那是 28.5MB zip 的随机访问，
-     * 实测每次冷启 150~250ms。APK 在进程生命周期内不变，所以只在应用被
-     * 更新后（进程重启、length/mtime 变化）才需要重新核对。
-     */
-    @Volatile
-    private var runnerStamp: Triple<Long, Long, Long>? = null
-
-    /** 固定的映像基址；与 src/main/cpp/CMakeLists.txt 的 --image-base 必须一致 */
-    private const val LINUX_RUNNER_BASE = 0x2000000000L
-
-    /** Alpine musl 动态链接器（arm64）；x86_64 见 [linuxMuslInterp] */
-    private const val LINUX_DEFAULT_INTERP = "/lib/ld-musl-aarch64.so.1"
+    /** Ubuntu 24.04 arm64 动态链接器；x86_64 不再走 Cortex 运行层 */
+    private const val LINUX_DEFAULT_INTERP = "/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"
 
     /**
      * npm 生态默认镜像。corepack / npm / pnpm 在 runtime 内无任何 .npmrc，

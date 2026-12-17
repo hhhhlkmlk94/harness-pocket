@@ -13,21 +13,16 @@ import java.nio.file.Paths
 import java.util.zip.GZIPInputStream
 
 /**
- * Linux 环境（Workspace）管理器 —— 多发行版 rootfs 的部署、修复与自检。
+ * Linux 环境（Workspace）管理器 —— Ubuntu 24.04 rootfs 的部署、修复与自检。
  *
  * ## 这是什么
  *
- * 把 rootfs 落地到 `filesDir/linux/distros/<id>/`，并用 `dsh-alpine`
- * （seccomp 用户态运行器）在其中执行 Linux 程序 —— **全程免 root**。
+ * 把联网下载的 Ubuntu base 解包到 `filesDir/linux/distros/ubuntu/`，并用
+ * Cortex v1.28.0 rootless LD_PRELOAD glibc hook（dsh_linux 启动器 +
+ * libcortex-hook.so）在其中执行 Linux 程序 —— **全程免 root**。
+ * 现在只保留这一套发行版：glibc 2.39、apt/dpkg、官方 Node tarball。
  *
- * 支持两个发行版（见 [LinuxRootfsCatalog]）：
- * - **Alpine**（musl，随 APK 资产，8.1MB 解压 / 离线可用）
- * - **Ubuntu 24.04**（glibc，联网下载 29.9MB / 解压 96MB）
- *
- * 两者**并存**，各自独立目录、独立标记、独立已装软件。切换只改"当前指向"，
- * 不动任何文件 —— 用户在 Alpine 里装的包不会因为试 Ubuntu 就消失。
- *
- * ## glibc 发行版的两条专属处理（都是实测踩出来的）
+ * ## 两条专属处理（都是实测踩出来的）
  *
  * 1. **装包必须两步**：`apt-get install` 直接跑会在 dpkg 解包后报
  *    `cannot stat '/tmp/apt-dpkg-install-XXXX/00-pkg.deb'`（实测 Ubuntu 24.04）。
@@ -37,46 +32,25 @@ import java.util.zip.GZIPInputStream
  *    导致所有 libc 触发器的 configure 失败。见
  *    [LinuxRootfsCatalog.glibcQuirksScript]。
  *
- * ## 为什么需要这个类（而不是直接 tar 解压）
- *
- * 直接把 tarball 解开是**不能用的**，有三个必须处理的坑，每个都会导致「命令找不到」
- * 或「Permission denied」，而且报错极具误导性（看起来像 rootfs 缺文件）：
- *
- * 1. **绝对符号链接**：官方 minirootfs 的 335 个 applet 链接全部指向 `/bin/busybox`
- *    这类**绝对路径**。我们的 seccomp 方案只重定向「应用发起的路径」；内核解析
- *    symlink 目标是按**宿主真实根**来的 → `/bin/busybox` 在宿主上不存在 → ENOENT，
- *    表现为 `sh: cat: not found`。必须在部署期一次性重写成相对链接
- *    （实测 335 个链接、306 个需重写；TAWC 选的是每次 syscall 都解析的 live 方案，
- *    安装期一次性重写成本低得多）。
- * 2. **执行位依赖 tar 头**：Android 的 `tar` 解包在部分路径下会丢 mode；本项目统一
- *    用自己实现的 [untar] 按 tar 头 offset 100 的 mode 字段重建权限位（与
- *    `ExtensionManager.untar` 同源做法），否则 busybox 本体不可执行。
- * 3. **命令行工具不全**：minirootfs 只带 busybox + apk，没有 node / git / gcc。
- *    这些交给 `apk add` 按需安装（见 [apkRepositories]），不预置进 APK。
- *
  * ## 目录布局
  *
  * ```
  * filesDir/
  *   linux/
- *     runner/dsh_alpine           <- 从 APK 的 libdsh_alpine.so 提取（见 EngineConfig.deployLinuxRunner）
- *     distros/
- *       alpine/                   <- musl 用户态（随包资产解出）
- *         .dsh-deployed           <- 部署完成标记（含版本号，幂等与升级判定）
- *       ubuntu/                   <- glibc 用户态（联网下载后解出）
- *         .dsh-deployed
+ *     runner/dsh_linux            <- 从 APK assets/linux/dsh_linux.sh 部署
+ *     distros/ubuntu/             <- glibc 用户态（联网下载后解出）
+ *       .dsh-deployed
  *     state/                      <- 会话状态、日志
  * ```
  *
- * 老版本用 `linux/rootfs/` 单目录，首次访问会被原子重命名迁移到
- * `distros/alpine/`（见 [migrateLegacyLayout]），不复制、不丢数据。
+ * 老版本的单目录 `linux/rootfs/` 是 Alpine；现在只记录并忽略，绝不改名成
+ * ubuntu 冒充可用系统（见 [migrateLegacyLayout]）。
  *
  * ## 幂等与自愈
  *
- * - 首次运行：解包/下载 → 修链接 → 恢复执行位 → 写标记。
+ * - 首次运行：下载 → 解包 → 修链接 → 恢复执行位 → 写标记。
  * - 后续运行：比对标记里的版本号，一致则跳过（不动用户已装的所有软件）。
- * - 检测到关键文件缺失（关键二进制不可执行 / 链接断了）时判 BROKEN，
- *   由用户点「修复」强制重装。
+ * - 检测到关键文件缺失时判 BROKEN，由用户点「修复」强制重装。
  */
 class LinuxEnvironmentManager(private val ctx: Context) {
 
@@ -114,18 +88,10 @@ class LinuxEnvironmentManager(private val ctx: Context) {
      */
     @Synchronized
     fun migrateLegacyLayout() {
+        // 老布局 linux/rootfs 是 Alpine；现在只支持 Ubuntu，不能把它改名成
+        // ubuntu 冒充可用系统。旧目录原样保留，用户可自行删除。
         val legacy = File(linuxRoot(), "rootfs")
-        val target = LinuxRootfsCatalog.rootfsDir(ctx, LinuxRootfsCatalog.byFamily(LinuxRootfsCatalog.Family.ALPINE))
-        if (!legacy.isDirectory || target.exists()) return
-        target.parentFile?.mkdirs()
-        val ok = runCatching { legacy.renameTo(target) }.getOrDefault(false)
-        if (ok) {
-            Log.i(TAG, "migrated legacy rootfs -> ${target.absolutePath}")
-        } else {
-            // 跨文件系统重命名会失败（同一 filesDir 下理论上不会）。绝不静默：
-            // 迁移失败时保留 legacy 目录，让老用户仍能跑，只是没有多发行版。
-            Log.w(TAG, "legacy rootfs migration failed (keeping ${legacy.absolutePath})")
-        }
+        if (legacy.isDirectory) Log.i(TAG, "legacy Alpine rootfs ignored: ${legacy.absolutePath}")
     }
 
     /** 该发行版是否已落地（只看标记文件，O(1)） */
@@ -235,23 +201,15 @@ class LinuxEnvironmentManager(private val ctx: Context) {
             return Status(State.BROKEN, ver, detail = "dynamic loader missing: ${option.interpPath}")
         }
 
-        // ② 包管理器（Alpine 走 sbin/apk；Ubuntu 走 usr/bin/apt-get）
-        val pm = when (option.pkgManager) {
-            LinuxRootfsCatalog.PackageManager.APK -> File(root, "sbin/apk")
-            LinuxRootfsCatalog.PackageManager.APT -> File(root, "usr/bin/apt-get")
-        }
+        // ② 包管理器：Ubuntu 走 usr/bin/apt-get
+        val pm = File(root, "usr/bin/apt-get")
         if (!pm.isFile || !pm.canExecute()) {
             return Status(State.BROKEN, ver, detail = "${pm.name} missing or not executable")
         }
 
         // ③ 链接样本：验证链接修复真的生效（同时也是断链检测）
-        val sample = when (option.family) {
-            // 3.23 与 3.22 同为 Alpine 布局，健康判据同一个文件
-            LinuxRootfsCatalog.Family.ALPINE,
-            LinuxRootfsCatalog.Family.ALPINE_EDGE -> File(root, "usr/bin/env")
-            // Ubuntu 的 /bin/sh -> dash 是必然存在的绝对->相对重写样本
-            LinuxRootfsCatalog.Family.UBUNTU -> File(root, "bin/sh")
-        }
+        // Ubuntu 的 /bin/sh -> dash 是必然存在的绝对->相对重写样本
+        val sample = File(root, "bin/sh")
         if (!sample.exists()) {
             return Status(State.BROKEN, ver, detail = "${sample.name} missing or dangling (links not repaired)")
         }
@@ -285,7 +243,12 @@ class LinuxEnvironmentManager(private val ctx: Context) {
      * glibc 发行版还要先下载，30MB 在网络好的时候约 5~10 秒）。
      *
      * @param force 为 true 时忽略标记强制重装（「修复」按钮）
+     *
+     * fix.8：与 [ensureCortexRuntime] 同一把对象锁（可重入）。此前无互斥，
+     * LinuxActivity 部署线程与 LinuxContainerRunner.ensureReady 并发触发时
+     * 存在双重下载/解包与双写 marker 的窗口。
      */
+    @Synchronized
     fun ensureDeployed(option: LinuxRootfsCatalog.Option, force: Boolean = false): Status {
         migrateLegacyLayout()
         val root = rootfsDir(option)
@@ -296,6 +259,9 @@ class LinuxEnvironmentManager(private val ctx: Context) {
             val cur = status(option)
             if (cur.state == State.READY && cur.rootfsVersion == assetVersion) {
                 Log.i(TAG, "rootfs already ready (${option.family.id} v${cur.rootfsVersion})")
+                if (!ensureCortexRuntime(option)) {
+                    return Status(State.BROKEN, cur.rootfsVersion, detail = "Cortex runtime setup failed")
+                }
                 // 预置编译缓存也在部署阶段补（幂等；已有就只做一次 listFiles）。
                 // 为什么放这里而不是冷启路径：解 1281 个文件要 1.5~4 秒，
                 // 而收益只有 840ms —— 挂在冷启上是净亏（实测）。
@@ -315,7 +281,11 @@ class LinuxEnvironmentManager(private val ctx: Context) {
             if (cur.state == State.READY && cur.rootfsVersion != assetVersion) {
                 // 版本变了但结构完好：不重装，只更新标记，避免抹掉用户装好的软件。
                 Log.i(TAG, "rootfs version drift ${cur.rootfsVersion} -> $assetVersion (keeping installed packages)")
-                marker.writeText("$assetVersion\n${System.currentTimeMillis()}\n")
+                if (!ensureCortexRuntime(option)) {
+                    return Status(State.BROKEN, cur.rootfsVersion, detail = "Cortex runtime setup failed")
+                }
+                runCatching { marker.writeText("$assetVersion\n${System.currentTimeMillis()}\n") }
+                    .onFailure { Log.w(TAG, "rootfs marker write failed: ${it.message}") }
                 installLinuxCompatShims(root)
                 return cur.copy(rootfsVersion = assetVersion)
             }
@@ -329,19 +299,19 @@ class LinuxEnvironmentManager(private val ctx: Context) {
         root.mkdirs()
 
         val pending = mutableListOf<LinkJob>()
-        val entries = when (val src = option.source) {
-            is LinuxRootfsCatalog.RootfsSource.Bundled ->
-                openAssetRootfs(src.assetPath).use { ins -> untar(ins, root, pending) }
-
-            is LinuxRootfsCatalog.RootfsSource.Remote -> {
-                // 下载到 cacheDir（不是 rootfs 内）：解包前它不属于用户环境，
-                // 放在外面也让「修复」时的 purge 不会误删正在用的 tar。
-                val cached = downloadRootfs(option, src)
-                openArchive(cached, src.format).use { ins -> untar(ins, root, pending) }
-            }
-        }
+        val src = option.source as LinuxRootfsCatalog.RootfsSource.Remote
+        // 下载到 cacheDir（不是 rootfs 内）：解包前它不属于用户环境，
+        // 放在外面也让「修复」时的 purge 不会误删正在用的 tar。
+        val cached = downloadRootfs(option, src)
+        val entries = openArchive(cached, src.format).use { ins -> untar(ins, root, pending) }
         materialiseLinks(root, pending)
         restoreExecBits(root)
+
+        // 先把 Cortex 的 hook / glibc 补丁 / apt 固定 / libc6-dev 覆盖层准备好，
+        // 后面的任何 guest 进程（包括 quirks 脚本和 apt）才有一个可运行的根文件系统。
+        if (!ensureCortexRuntime(option)) {
+            Log.e(TAG, "Cortex runtime setup failed during deploy; runtime probe will retry/refuse")
+        }
 
         // 发行版专属配置：写在解包之后、标记之前 —— 配置没写成功就不该算部署完成。
         // runQuirks = true：部署时把 ldconfig shim 一次做完，启动路径就不用碰容器。
@@ -355,8 +325,8 @@ class LinuxEnvironmentManager(private val ctx: Context) {
             .onFailure { Log.w(TAG, "seed cache failed (deploy): ${it.message}") }
 
         // POSIX 共享内存目录。/dev 是整棵透传给宿主的，而 Android 宿主**没有**
-        // /dev/shm；dsh_alpine.c 的 is_shm_path() 已把 /dev/shm 排除出透传，
-        // 落到 rootfs 内这个目录。不建它的后果：
+        // /dev/shm；Cortex hook 把 /dev/shm 重定向到 <root>/tmp/shm（LinuxCortexRuntime
+        // 预建 tmp/shm 与 dev/shm），不建它的后果：
         //   - musl 的 shm_open()（实现就是 open("/dev/shm/<name>")）全部 ENOENT
         //   - wlroots 的 headless 后端报 Failed to allocate buffer，sway/weston
         //     的 output 建得出来但永远分配不到帧缓冲，截图全是空
@@ -364,7 +334,9 @@ class LinuxEnvironmentManager(private val ctx: Context) {
         ensureShmDir(root)
 
         val ms = System.currentTimeMillis() - t0
-        marker.writeText("$assetVersion\n${System.currentTimeMillis()}\n")
+        runCatching { marker.writeText("$assetVersion\n${System.currentTimeMillis()}\n") }
+            .onFailure { Log.w(TAG, "rootfs marker write failed: ${it.message}") }
+        LinuxContainerRunner.get(ctx).clearProbeCache()
         Log.i(TAG, "rootfs deployed (${option.family.id}): $entries entries, ${pending.size} links, ${ms}ms")
 
         // 部署完补基础包（bash / curl / ca-certificates），**同步**装完。
@@ -382,6 +354,42 @@ class LinuxEnvironmentManager(private val ctx: Context) {
             .onFailure { Log.w(TAG, "bootstrap failed: " + it.message) }
 
         return status(option)
+    }
+
+    /**
+     * Install the borrowed Cortex v1.28.0 rootless runtime into the Ubuntu rootfs:
+     * hook library, glibc syscall patch, apt pin and the libc6-dev overlay.
+     *
+     * Idempotent and cheap once installed. Existing rootfs deployments from the
+     * previous seccomp-loader builds are upgraded in place without re-downloading.
+     */
+    @Synchronized
+    fun ensureCortexRuntime(option: LinuxRootfsCatalog.Option = activeOption()): Boolean {
+        val root = rootfsDir(option)
+        if (!root.isDirectory) {
+            Log.w(TAG, "Cortex runtime: rootfs missing at ${root.absolutePath}")
+            return false
+        }
+        return LinuxCortexRuntime.ensure(
+            ctx = ctx,
+            root = root,
+            option = option,
+            extractTar = { tar, dest -> extractPlainTar(tar, dest) },
+            log = { Log.i(TAG, "Cortex runtime: $it") },
+        )
+    }
+
+    /** Extract one uncompressed tar (used by CortexDevPackages' overlay) into the rootfs. */
+    private fun extractPlainTar(tar: File, root: File): Boolean {
+        return try {
+            val pending = mutableListOf<LinkJob>()
+            tar.inputStream().use { input -> untar(input, root, pending) }
+            materialiseLinks(root, pending)
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "dev overlay extract failed: ${t.javaClass.simpleName}: ${t.message}")
+            false
+        }
     }
 
     /**
@@ -508,8 +516,8 @@ class LinuxEnvironmentManager(private val ctx: Context) {
         // ★必须与**实际要跑的那个 node** 交叉校验，否则缓存永远不命中。
         //
         // 实测踩到的情形：包从 `engine/bin/node`（bionic v24.18.0）生成，
-        // 而 Linux 模式真正执行的是容器内的 `/usr/bin/node`（musl v22.23.4，
-        // 见 LinuxEngineLauncher.NODE_IN_CONTAINER）。两者版本不同、构建
+        // 而 Linux 模式真正执行的是容器内的 `/opt/node/bin/node`
+        // （Ubuntu glibc 版，见 LinuxRootfsCatalog.GLIBC_NODE_PATH）。两者版本不同、构建
         // 指纹（目录名最后那段 hash）也不同：
         //   engine/bin/node  -> v24.18.0-x64-cf738c9d-0
         //   /usr/bin/node    -> v22.23.4-x64-9ac5647c-0
@@ -545,6 +553,7 @@ class LinuxEnvironmentManager(private val ctx: Context) {
             "/usr/bin/node --version 2>/dev/null || " +
                 LinuxRootfsCatalog.GLIBC_NODE_PATH + " --version 2>/dev/null",
             15_000L,
+            option = option,
         )
         val raw = r.stdout.trim().removePrefix("v")
         if (raw.matches(Regex("""\d{1,2}\.\d{1,2}\.\d{1,3}"""))) raw else null
@@ -726,6 +735,7 @@ class LinuxEnvironmentManager(private val ctx: Context) {
 
     private fun installLinuxCompatShims(root: File) {
         ensureXkbOutputDir(root)
+        installSetuidShim(root)
         runCatching {
             val shDir = File(root, "system/bin").apply { mkdirs() }
             listOf("sh", "bash").forEach { name ->
@@ -790,6 +800,65 @@ class LinuxEnvironmentManager(private val ctx: Context) {
     }
 
     /**
+     * 把 setuid 兼容层装到 rootfs 的 `/usr/lib/libdsh-setuid-shim.so`。
+     *
+     * ## 为什么需要
+     *
+     * Xvfb 初始化键盘时调 xkbcomp，走 xserver 自己封装的 "safer popen"
+     * （os/utils.c: Popen）。它的子进程分支是
+     * `if (setgid(getgid()) == -1) _exit(127);` 加 `if (setuid(getuid()) == -1)
+     * _exit(127);` —— 即「先放弃所有特权再执行命令」。而 Android App 域
+     * （u:r:untrusted_app_27，CapEff=0）内核一律拒绝 setuid/setgid，**即使传的
+     * 就是进程自己当前的 uid/gid**。于是子进程 127 秒退，父进程 Pclose() 拿到
+     * 127，Xvfb 依次打 "Error compiling keymap" / "XKB: Failed to compile
+     * keymap" / "Failed to activate virtual core keyboard: 2" 并当场退出 ——
+     * 一个 listening socket 都不建。用户侧只看到「点开始画面没反应」。
+     *
+     * 真机取证（2026-11-21，PLZ110 / Android 16 / uid 10501）：LD_PRELOAD 追踪
+     * 到 `[getgid] 10501 -> [setgid] 10501 -1 -> [_exit] 127`；把 setuid/setgid
+     * 改成恒等返回 0 后同一个 Xvfb 立刻起来（/tmp/.X11-unix/X310 出现）。
+     *
+     * ## 怎么落
+     *
+     * 从 APK 的 native 库条目里读出 `libdsh_setuid_shim.so`（与
+     * `deployPtyHelper` 同一套理由：保证与本次运行代码同版本，且不受
+     * nativeLibraryDir 滞后影响），落到 rootfs 的 usr/lib 下，由 LinuxActivity
+     * 的 X11 分支用 `LD_PRELOAD` **只给 Xvfb** 挂上。
+     *
+     * 幂等:按「APK 里的字节数 + 落地文件可读」判断，命中即跳过。
+     * 失败只 warn 不抛 —— 没有它最多是「画面起不来」，不该让整个部署失败。
+     */
+    private fun installSetuidShim(root: File) {
+        runCatching {
+            val apk = ctx.applicationInfo.sourceDir ?: return@runCatching
+            val want = runCatching {
+                java.util.zip.ZipFile(apk).use { zf ->
+                    zf.entries().asSequence()
+                        .firstOrNull { it.name.endsWith("/lib$SETUID_SHIM_NAME.so") }?.size ?: -1L
+                }
+            }.getOrDefault(-1L)
+            if (want <= 0L) {
+                Log.w(TAG, "setuid shim missing in APK - X11 screen will fail to start")
+                return@runCatching
+            }
+            val dir = File(root, "usr/lib").apply { mkdirs() }
+            val dst = File(dir, SETUID_SHIM_FILE)
+            if (dst.isFile && dst.length() == want && dst.canRead()) return@runCatching
+            runCatching { dst.delete() }
+            java.util.zip.ZipFile(apk).use { zf ->
+                val e = zf.entries().asSequence()
+                    .firstOrNull { it.name.endsWith("/lib$SETUID_SHIM_NAME.so") } ?: return@runCatching
+                zf.getInputStream(e).use { ins ->
+                    dst.outputStream().use { ins.copyTo(it) }
+                }
+            }
+            // LD_PRELOAD 只要求可读；执行位不必给（它不被 exec，只被 dlopen）。
+            dst.setReadable(true, false)
+            Log.i(TAG, "setuid shim deployed: ${dst.absolutePath} (${dst.length()} bytes)")
+        }.onFailure { Log.w(TAG, "setuid shim install failed: ${it.message}") }
+    }
+
+    /**
      * 把一个随包工具装进 rootfs。
      *
      * 幂等戳 = `资产路径:字节数`。为什么不用 mtime：APK 里 asset 的 mtime 不可信
@@ -851,13 +920,8 @@ class LinuxEnvironmentManager(private val ctx: Context) {
      * Alpine 沿用老的常量（老用户标记里就是这个值，改了会让所有人都重装一次）；
      * glibc 发行版用 `家族-镜像标识`。
      */
-    private fun versionTag(option: LinuxRootfsCatalog.Option): String = when (option.family) {
-        // 3.22 沿用老常量（老用户标记里就是这个值，改了会让所有人重装一次）；
-        // 3.23 是新家族，用可读的版本串
-        LinuxRootfsCatalog.Family.ALPINE -> ASSET_VERSION
-        LinuxRootfsCatalog.Family.ALPINE_EDGE -> "alpine-3.23.8"
-        LinuxRootfsCatalog.Family.UBUNTU -> "ubuntu-24.04.5-base"
-    }
+    private fun versionTag(option: LinuxRootfsCatalog.Option): String =
+        "ubuntu-24.04.5-base"
 
     /**
      * 下载 glibc rootfs 到 cacheDir。已存在且哈希正确时直接复用。
@@ -869,9 +933,14 @@ class LinuxEnvironmentManager(private val ctx: Context) {
     private fun downloadRootfs(
         option: LinuxRootfsCatalog.Option,
         src: LinuxRootfsCatalog.RootfsSource.Remote,
+    ): File = downloadRootfsArchive("${option.family.id}-rootfs", src)
+
+    private fun downloadRootfsArchive(
+        stem: String,
+        src: LinuxRootfsCatalog.RootfsSource.Remote,
     ): File {
         val cacheDir = File(ctx.cacheDir, "linux-rootfs").apply { mkdirs() }
-        val dest = File(cacheDir, "${option.family.id}-rootfs." + when (src.format) {
+        val dest = File(cacheDir, "$stem." + when (src.format) {
             LinuxRootfsCatalog.ArchiveFormat.TAR_GZ -> "tar.gz"
             LinuxRootfsCatalog.ArchiveFormat.TAR_XZ -> "tar.xz"
         })
@@ -993,7 +1062,7 @@ class LinuxEnvironmentManager(private val ctx: Context) {
                 // 各起记录器，写 35931 时 53 收到 33/60 字节、35931 收到 0）。
                 // 所以 resolv.conf 里写什么端口都没用，只能写纯 IP。
                 //
-                // 真正的桥接在 dsh_alpine 里：
+                // 历史桥接在已删除的 dsh_alpine 里（Cortex hook 不读 DSH_DNS_PORT）：
                 //   出程  sendto/sendmsg  把 127.0.0.1:53 改写成 127.0.0.1:<proxyPort>
                 //   回程  recvfrom/recvmsg 把来源 <proxyPort> 改回 53
                 // 回程这一步**必须有**：musl 的 __res_msend_rc 会校验应答来源端口等于
@@ -1007,27 +1076,19 @@ class LinuxEnvironmentManager(private val ctx: Context) {
             }
         }
 
-        when (option.pkgManager) {
-            LinuxRootfsCatalog.PackageManager.APK ->
-                // 按发行版版本取仓库（3.23 不能写 3.22 的索引，见 apkRepositories）
-                writeIfChanged("etc/apk/repositories", apkRepositories(option))
-
-            LinuxRootfsCatalog.PackageManager.APT -> {
-                // noble 只读 deb822 的 sources.list.d/ubuntu.sources；
-                // 写 etc/apt/sources.list 是死码（实测 apt 仍走官方源）。
-                writeIfChanged(
-                    LinuxRootfsCatalog.APT_SOURCES_REL,
-                    LinuxRootfsCatalog.aptSources(option),
-                )
-                // 旧布局留下的一行式源要清掉，否则两个源同时生效会重复拉索引
-                val legacy = File(root, "etc/apt/sources.list")
-                if (legacy.isFile && legacy.readText().contains("mirrors.")) {
-                    legacy.delete()
-                    Log.i(TAG, "removed legacy etc/apt/sources.list (${option.family.id})")
-                }
-                writeIfChanged("etc/apt/apt.conf.d/99dsh", LinuxRootfsCatalog.APT_CONF)
-            }
+        // noble 只读 deb822 的 sources.list.d/ubuntu.sources；
+        // 写 etc/apt/sources.list 是死码（实测 apt 仍走官方源）。
+        writeIfChanged(
+            LinuxRootfsCatalog.APT_SOURCES_REL,
+            LinuxRootfsCatalog.aptSources(option),
+        )
+        // 旧布局留下的一行式源要清掉，否则两个源同时生效会重复拉索引
+        val legacy = File(root, "etc/apt/sources.list")
+        if (legacy.isFile && legacy.readText().contains("mirrors.")) {
+            legacy.delete()
+            Log.i(TAG, "removed legacy etc/apt/sources.list (${option.family.id})")
         }
+        writeIfChanged("etc/apt/apt.conf.d/99dsh", LinuxRootfsCatalog.APT_CONF)
 
         if (option.needsGlibcQuirks) {
             // apt/gpgv 的签名校验子进程会以 `_apt` 用户往 /tmp 写临时文件。
@@ -1049,7 +1110,7 @@ class LinuxEnvironmentManager(private val ctx: Context) {
             //
             // 这段代码所在的 writeDistroConfig 被 readiness() 每次冷启都调一次
             // （写 hosts / resolv.conf / 源 / quirks 都是幂等的文件比较，本身很便宜），
-            // 但这里起容器是**昂贵**的：一次完整 fork dsh_alpine + 载入 interp +
+            // 但这里起容器是**昂贵**的：一次完整启动 dsh_linux（Ubuntu ld.so + Cortex hook）+
             // 跑脚本。更致命的是它要抢 LinuxContainerRunner.SEM（只有 3 个许可），
             // 而 ensureReady() 也要抢 —— 一旦许可被占满，tryAcquire 会等满
             // timeoutMs=60_000L，表现为 **Ubuntu 模式 spawn 固定卡 60 秒**
@@ -1114,6 +1175,123 @@ class LinuxEnvironmentManager(private val ctx: Context) {
     /** 下载到本地后 node tarball 在 cacheDir 里的文件名 */
     private fun nodeTarballFile(tb: LinuxRootfsCatalog.NodeTarball): File =
         File(File(ctx.cacheDir, "linux-node").apply { mkdirs() }, "node-${tb.version}-linux-arm64.tar.xz")
+
+    /** 可选 x86_64/QEMU 支持的结果。 */
+    data class QemuAmd64Result(val ok: Boolean, val raw: String, val detail: String = "")
+
+    /** 是否已装好 qemu-user + 最小 amd64 sysroot + 显式包装脚本。 */
+    fun qemuAmd64Ready(option: LinuxRootfsCatalog.Option = activeOption()): Boolean {
+        if (!isDeployed(option)) return false
+        val root = rootfsDir(option)
+        return File(root, "usr/bin/qemu-x86_64").isFile &&
+            File(root, "usr/local/bin/amd64").isFile &&
+            File(root, "opt/dsh-amd64/.dsh-qemu-ready").isFile
+    }
+
+    /**
+     * 可选安装：arm64 Ubuntu 容器内运行 x86_64 ELF 的 QEMU 支持。
+     *
+     * 不注册 binfmt_misc（无 root），只提供显式包装：
+     * - `amd64 <x86_64-binary> args...`
+     * - `amd64-uname args...`
+     * 说明：QEMU 用户态对“同一 guest 架构内再 exec 另一个 x86_64 程序”需要
+     * binfmt_misc；这里没有注册，所以只适合单进程或静态 x86_64 工具。
+     * 不参与默认部署，用户显式调用才会下载 qemu-user 与 amd64 base（约 30MB）。
+     */
+    fun ensureQemuAmd64(
+        force: Boolean = false,
+        onLine: ((String) -> Unit)? = null,
+    ): QemuAmd64Result {
+        val abi = Build.SUPPORTED_ABIS.firstOrNull()
+        if (abi != "arm64-v8a" && abi != "aarch64") {
+            return QemuAmd64Result(false, "", "optional x86_64/QEMU support is only for arm64 hosts")
+        }
+        val option = activeOption()
+        val root = rootfsDir(option)
+        if (!isDeployed(option)) {
+            return QemuAmd64Result(false, "", "Ubuntu rootfs is not deployed")
+        }
+        if (!force && qemuAmd64Ready(option)) {
+            return QemuAmd64Result(true, "already installed", "already installed")
+        }
+        val sb = StringBuilder()
+        try {
+            val apt = installPackagesApt(
+                option,
+                listOf("qemu-user"),
+                timeoutMs = 900_000L,
+                onLine = onLine,
+            )
+            sb.append("$ apt-get install qemu-user\n").append(apt.raw).append('\n')
+            if (!apt.ok) return QemuAmd64Result(false, sb.toString(), "qemu-user install failed")
+
+            val target = File(root, LinuxRootfsCatalog.QEMU_AMD64_SYSROOT.trimStart('/'))
+            val marker = File(target, ".dsh-qemu-ready")
+            if (force || !marker.isFile) {
+                val staging = File(root, "opt/.dsh-amd64-staging")
+                staging.deleteRecursively()
+                if (!staging.mkdirs()) {
+                    return QemuAmd64Result(false, sb.toString(), "cannot create amd64 staging dir")
+                }
+                val archive = downloadRootfsArchive(
+                    "ubuntu-amd64-rootfs",
+                    LinuxRootfsCatalog.amd64BaseSource(),
+                )
+                val pending = mutableListOf<LinkJob>()
+                val entries = openArchive(archive, LinuxRootfsCatalog.ArchiveFormat.TAR_GZ).use { ins ->
+                    untar(ins, staging, pending)
+                }
+                materialiseLinks(staging, pending)
+                restoreExecBits(staging)
+                runCatching { RootfsModes.repairAbsoluteLinksDeep(staging) }
+                if (target.exists() && !target.deleteRecursively()) {
+                    return QemuAmd64Result(false, sb.toString(), "cannot replace old amd64 sysroot")
+                }
+                if (!staging.renameTo(target)) {
+                    staging.copyRecursively(target, overwrite = true)
+                    staging.deleteRecursively()
+                }
+                marker.writeText("ubuntu-24.04.5-base-amd64\n${System.currentTimeMillis()}\n")
+                sb.append("amd64 sysroot entries=").append(entries)
+                    .append(" links=").append(pending.size).append('\n')
+            } else {
+                sb.append("amd64 sysroot already present\n")
+            }
+
+            val binDir = File(root, "usr/local/bin").apply { mkdirs() }
+            val wrapper = File(binDir, "amd64")
+            wrapper.writeText(
+                "#!/bin/sh\n" +
+                    "exec /usr/bin/qemu-x86_64 -L " + LinuxRootfsCatalog.QEMU_AMD64_SYSROOT + " \"\$@\"\n"
+            )
+            wrapper.setExecutable(true, false)
+            val unameWrapper = File(binDir, "amd64-uname")
+            unameWrapper.writeText(
+                "#!/bin/sh\n" +
+                    "exec /usr/bin/qemu-x86_64 -L " + LinuxRootfsCatalog.QEMU_AMD64_SYSROOT +
+                    " /opt/dsh-amd64/usr/bin/uname \"\$@\"\n"
+            )
+            unameWrapper.setExecutable(true, false)
+
+            val check = LinuxContainerRunner.get(ctx).run(
+                "/usr/local/bin/amd64",
+                listOf("/opt/dsh-amd64/bin/uname", "-m"),
+                60_000L,
+                skipReady = true,
+                option = option,
+            )
+            sb.append("$ amd64 /opt/dsh-amd64/bin/uname -m\n").append(check.combined())
+            if (!check.ok || check.stdout.trim() != "x86_64") {
+                return QemuAmd64Result(false, sb.toString(), "QEMU amd64 verification failed")
+            }
+            Log.i(TAG, "optional QEMU amd64 support installed")
+            return QemuAmd64Result(true, sb.toString(), "installed")
+        } catch (t: Throwable) {
+            Log.w(TAG, "QEMU amd64 install failed: ${t.javaClass.simpleName}: ${t.message}")
+            sb.append(t.javaClass.simpleName).append(": ").append(t.message).append('\n')
+            return QemuAmd64Result(false, sb.toString(), t.message ?: "QEMU amd64 install failed")
+        }
+    }
 
     /**
      * 把官方预编译 node 装进 glibc 发行版的 rootfs（`/opt/node`）。
@@ -1200,12 +1378,9 @@ class LinuxEnvironmentManager(private val ctx: Context) {
          */
         // 同上：解包/首装前先把掉分类的符号链接修好，否则 apt 系的 dpkg 一定死在
         // 「dereference existing symlink: Permission denied」。
-        if (option.pkgManager == LinuxRootfsCatalog.PackageManager.APT) {
-            runCatching { SelinuxContext.healLinksIfDrifted(ctx, root) }
-                .onFailure { Log.w(TAG, "bootstrap symlink heal failed: " + it.message) }
-        }
-        val mark = File(root, BOOTSTRAP_MARKER + if (option.flavor == LinuxRootfsCatalog.Flavor.BASE)
-            "" else "." + option.flavor.id)
+        runCatching { SelinuxContext.healLinksIfDrifted(ctx, root) }
+            .onFailure { Log.w(TAG, "bootstrap symlink heal failed: " + it.message) }
+        val mark = File(root, BOOTSTRAP_MARKER)
         if (mark.isFile) {
             /*
              * ★标记有两种语义，不能一律当成「已就绪」（v1.6.17）。
@@ -1242,13 +1417,7 @@ class LinuxEnvironmentManager(private val ctx: Context) {
                 emptyList()
             } else {
                 runCatching {
-                    when (option.pkgManager) {
-                        LinuxRootfsCatalog.PackageManager.APK ->
-                            verifyApkInstalled(option.flavor.extraPackages)
-
-                        LinuxRootfsCatalog.PackageManager.APT ->
-                            verifyAptInstalled(option.flavor.extraPackages)
-                    }
+                    verifyAptInstalled(option.flavor.extraPackages, option)
                 }.getOrElse {
                     // 容器起不来时别把重试也堵死：当作「有缺失」，让它再试一次。
                     Log.w(TAG, "flavor package probe failed: " + it.message)
@@ -1266,90 +1435,15 @@ class LinuxEnvironmentManager(private val ctx: Context) {
         // glibc 发行版的 node 不在 apt 源里（需要 >= 24.9，镜像里只有 18.x），
         // 单独走官方 tarball。它必须和基础包一起装完，否则 readiness() 立刻
         // 判 NeedsPackages，用户点「补齐依赖」也补不上（apt 装 nodejs 是 18.x）。
-        if (option.nodeStrategy == LinuxRootfsCatalog.NodeStrategy.OFFICIAL_TARBALL) {
-            runCatching { installNodeTarball(option) }
-                .onFailure { Log.w(TAG, "node tarball install failed: " + it.message) }
-        }
+        runCatching { installNodeTarball(option) }
+            .onFailure { Log.w(TAG, "node tarball install failed: " + it.message) }
 
         val pkgs = BOOTSTRAP_PACKAGES + option.flavor.extraPackages
-        val ok = when (option.pkgManager) {
-            LinuxRootfsCatalog.PackageManager.APK -> {
-                // ★不要在这里额外跑 `apk update`。
-                //
-                // 我一度以为「全新 minirootfs 没有包索引 → apk add 必失败」，
-                // 于是加了一次 apk update。**那是假根因，已撤回**。实测：
-                //
-                //   $ apk add --no-progress bash          # var/cache/apk 为空
-                //   fetch .../APKINDEX.tar.gz             # ← apk add 自己会抓
-                //   (1/4) Installing ncurses-terminfo-base ...
-                //   rc=0
-                //
-                // `apk add` 在索引缺失时会自动 fetch，不需要前置 update。
-                // 当时看到失败，是因为**没带 DSH_DNS_PORT**：musl 把 DNS 发到 53
-                // 无人监听 → fetch 报 temporary error → 回落成 "no such package"。
-                // 带上端口后同样空索引一次成功。
-                //
-                // 所以这里只做一件事：add。多跑一次 update 是白白多一轮联网，
-                // 在慢网/离线时还会多等一个超时。
-                val r = LinuxContainerRunner.get(ctx).run(
-                    guestPath = "/sbin/apk",
-                    // --no-chown：同 LinuxPackageManager.install 里的说明 ——
-                    // 非 root 容器下 apk 改属主必失败。
-                    // ★合并（2026-11-09）：参数用 pkgs（= BOOTSTRAP_PACKAGES +
-                    //   option.flavor.extraPackages），不能退成 BOOTSTRAP_PACKAGES，
-                    //   否则切到 DEV / GUI 形态时额外包永远不装。
-                    args = listOf("add", "--no-progress", "--no-chown") + pkgs,
-                    timeoutMs = 600_000L,
-                    // 必须跳过 ensureReady：它会回调本方法，形成
-                    // run -> ensureReady -> ensureBootstrapPackages -> run 的死循环
-                    // （实测表现：启动变慢、.dsh-bootstrap 永远不出现）。
-                    skipReady = true,
-                )
-                if (!r.ok) {
-                    // ★别只打 combined()：它会把空行 trim 成空串，看起来像"没报错"。
-                    // 这里把 rc 与两路长度都打出来，否则「bootstrap failed: 」后面
-                    // 一片空白，完全无法判断是没网、索引空、还是被杀。
-                    Log.w(
-                        TAG,
-                        "bootstrap failed (will retry next boot): rc=${r.exitCode} " +
-                            "timedOut=${r.timedOut} " +
-                            "stdout=${r.stdout.length}B stderr=${r.stderr.length}B " +
-                            r.combined().take(400),
-                    )
-                }
-                // ★退出码 0 不等于装上了（v1.7.16，真机 2026-11-13）。
-                //   apk 在部分包失败时**退出码仍是 0 之外的预期码**，但更常见的
-                //   陷阱是「索引抓不到 → 逐包 temporary error → 只装了缓存里那几个」。
-                //   实测 Alpine dev 形态：build-base/git/python3/py3-pip 全缺，
-                //   apk 报了 12 个 ERROR，而 BOOTSTRAP_PROBE_FILES 只查 bash/curl/
-                //   ca-certificates 三个基础文件 —— 三个都在，于是写下「成功」标记。
-                //   核验必须按**实际请求的包名**逐个问 apk，而不是查固定三个文件。
-                // ★判据是「包真的在不在」，退出码只用来记日志。
-                //   apk 有两类假信号，方向相反，都必须靠逐个核对包消解：
-                //   ① rc=0 但索引抓不到、逐包 temporary error → 大部分包没装上
-                //      （实测 dev 形态：build-base/git/python3/py3-pip 全缺）。
-                //   ② rc!=0 但包已装上 —— apk 的目录权限/触发器阶段报错会拉高
-                //      退出码（实测 `apk add xvfb` → rc=28 "2 errors updating
-                //      directory permissions"，而 /usr/bin/Xvfb 确实已落地）。
-                //   按 rc 判会在 ② 上误判失败、在 ① 上误判成功，两种都会写错标记。
-                val missing = verifyApkInstalled(pkgs)
-                if (missing.isNotEmpty()) {
-                    Log.w(
-                        TAG,
-                        "apk install incomplete: rc=${r.exitCode} missing=" +
-                            missing.joinToString(","),
-                    )
-                }
-                missing.isEmpty()
+        val ok = installPackagesApt(option, pkgs).also { res ->
+            if (!res.ok) {
+                Log.w(TAG, "bootstrap failed (will retry next boot): " + res.raw.take(400))
             }
-
-            LinuxRootfsCatalog.PackageManager.APT ->
-                installPackagesApt(option, pkgs).also { res ->
-                    if (!res.ok) {
-                        Log.w(TAG, "bootstrap failed (will retry next boot): " + res.raw.take(400))
-                    }
-                }.ok
-        }
+        }.ok
         // ★成功标记必须以**文件真的在**为前提（v1.7.14）。
         //
         // 环境层的 ok 来自包管理器退出码/装包流程，而界面层的判据是
@@ -1421,6 +1515,63 @@ class LinuxEnvironmentManager(private val ctx: Context) {
     }
 
     /**
+     * 清掉 apt 下载缓存里的 .deb 与 partial 残片。
+     *
+     * 失败恢复的关键：安装脚本把 apt archives 目录里的全部 .deb 交给
+     * `dpkg -i`。若上一次安装留下的坏包还在缓存里，下一次装别的
+     * 包时它也会被重新交给 dpkg，错误就会从一次失败扩散成整个会话都
+     * 失败（修复也走同一条链）。每次下载前清空缓存，保证 dpkg 只看到
+     * 本次 apt-get -d 解析出来的闭包。
+     */
+    private fun resetAptArchives(option: LinuxRootfsCatalog.Option): Boolean {
+        val root = rootfsDir(option)
+        val dir = File(root, "var/cache/apt/archives")
+        val partial = File(dir, "partial")
+        fun purge(): Boolean {
+            if (dir.exists() && !dir.isDirectory) return false
+            if (partial.exists() && !partial.isDirectory) return false
+            if (!dir.exists() && !dir.mkdirs()) return false
+            if (!partial.exists() && !partial.mkdirs()) return false
+            var ok = true
+            dir.listFiles()?.forEach { f ->
+                if (f.isFile && f.name.endsWith(".deb") && !f.delete()) ok = false
+            }
+            partial.listFiles()?.forEach { f ->
+                if (f.isFile && !f.delete()) ok = false
+            }
+            return ok && dir.listFiles()?.none { it.isFile && it.name.endsWith(".deb") } == true
+        }
+        if (purge()) return true
+        // 与 lists/partial 一样：root/CHROOT 身份写过的树可能归 root 所有，
+        // 走特权通道交还属主后再试一次。失败仍返回 false，由调用方中止。
+        runCatching { Privilege.normalizeOwnership(ctx, dir) }
+        return purge()
+    }
+
+    /**
+     * dpkg 状态库里是否还有半安装/半配置/待触发包。
+     *
+     * 只看 `/var/lib/dpkg/updates` 的 journal 不够：某些失败路径结束后
+     * journal 已清空，但 status 里仍留着 `half-configured` / `unpacked`。
+     * 那种状态不先 configure，后续 apt/dpkg 会持续失败。
+     */
+    private fun dpkgHasPendingPackages(root: File): Boolean {
+        val status = File(root, "var/lib/dpkg/status")
+        if (!status.isFile) return false
+        return runCatching {
+            status.useLines { lines -> DpkgState.hasPending(lines) }
+        }.getOrDefault(false)
+    }
+
+    /** fix.9：lists 下存在 *_Packages* 索引且最新一份在阈值内 → 视为新鲜。 */
+    private fun aptListsFresh(option: LinuxRootfsCatalog.Option): Boolean = runCatching {
+        val lists = File(rootfsDir(option), "var/lib/apt/lists")
+        val newest = lists.listFiles()?.filter { it.isFile && it.name.contains("_Packages") }
+            ?.maxOfOrNull { it.lastModified() } ?: return@runCatching false
+        System.currentTimeMillis() - newest in 0 until APT_LISTS_FRESH_MS
+    }.getOrDefault(false)
+
+    /**
      * 把 `/var/lib/apt/lists/partial` 重置成「App uid 可写」。
      *
      * ## 为什么单独成一个函数
@@ -1470,6 +1621,8 @@ class LinuxEnvironmentManager(private val ctx: Context) {
     ): AptResult {
         val runner = LinuxContainerRunner.get(ctx)
         val sb = StringBuilder()
+        // fix.9：总截止时间。旧逻辑每步各给 timeoutMs，update/重试/下载/dpkg 叠加最坏半小时+。
+        val deadline = System.currentTimeMillis() + timeoutMs
 
         // ★apt 之前必须先修掉「掉 MCS 分类的符号链接」（2026-11-13 真机）。
         //
@@ -1485,12 +1638,19 @@ class LinuxEnvironmentManager(private val ctx: Context) {
             .onFailure { Log.w(TAG, "pre-apt symlink heal failed: " + it.message) }
 
         fun step(label: String, guestPath: String, args: List<String>): Boolean {
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining < 5_000L) {
+                sb.append("$ ").append(label).append("\n!! skipped: overall apt deadline exhausted\n")
+                Log.w(TAG, "$label skipped: deadline exhausted")
+                return false
+            }
             val r = runner.run(
                 guestPath = guestPath,
                 args = args,
-                timeoutMs = timeoutMs,
+                timeoutMs = remaining,
                 skipReady = true,
                 onLine = onLine,
+                option = option,
             )
             sb.append("$ ").append(label).append('\n')
             val out = r.combined()
@@ -1555,6 +1715,14 @@ class LinuxEnvironmentManager(private val ctx: Context) {
             Log.w(TAG, "apt lists/partial still not writable; aborting install")
             return AptResult(false, sb.toString())
         }
+        // ⓪-1b 清掉上一次失败留下的 deb，避免它被本次的 dpkg -i 再次安装。
+        // 这是「一个包失败后，后面装什么都报错」的根因之一。
+        val archivesOk = resetAptArchives(option)
+        sb.append("$ reset apt archives\n[ok=").append(archivesOk).append("]\n")
+        if (!archivesOk) {
+            Log.w(TAG, "apt archives still contain stale .deb files; aborting install")
+            return AptResult(false, sb.toString())
+        }
 
         // ⓪-2 ★先收拾「上一次装到一半」的 dpkg 状态。
         //
@@ -1568,20 +1736,41 @@ class LinuxEnvironmentManager(private val ctx: Context) {
         // 判据用 updates 目录里有没有条目（dpkg 自己就是这么判的），
         // 有才跑，避免每次装包都白跑一遍 configure（Alpine 侧没有这回事）。
         runCatching {
-            val updates = File(rootfsDir(option), "var/lib/dpkg/updates")
-            val pending = updates.listFiles()?.any { it.isFile } == true
+            val root = rootfsDir(option)
+            val updates = File(root, "var/lib/dpkg/updates")
+            val journalPending = updates.listFiles()?.any { it.isFile } == true
+            val statusPending = dpkgHasPendingPackages(root)
+            val pending = journalPending || statusPending
             if (pending) {
-                Log.w(TAG, "dpkg left pending journal entries; running --configure -a")
-                step(
+                Log.w(
+                    TAG,
+                    "dpkg left pending state (journal=$journalPending status=$statusPending); " +
+                        "running --configure -a",
+                )
+                // 恢复步骤的 rc 必须接收（fix.6）：configure 失败（postinst 又挂了
+                // 等）时 status 里仍留 half-configured，之后的每一轮 dpkg -i 都会
+                // 撞同一堵墙。旧代码丢掉返回值，用户看到的只是「缺依赖」，归因
+                // 完全错位。失败时把首要原因写进 transcript 头部并打日志。
+                val recovered = step(
                     "dpkg --configure -a (recover interrupted install)",
                     "/usr/bin/dpkg",
                     listOf("--force-not-root", "--configure", "-a"),
                 )
+                if (!recovered) {
+                    sb.append("!! dpkg --configure -a FAILED: pending dpkg state persists; ")
+                        .append("later install rounds may keep failing for this reason\n")
+                    Log.w(TAG, "dpkg --configure -a failed; pending dpkg state persists")
+                }
             }
         }.onFailure { Log.w(TAG, "dpkg recovery probe failed: " + it.message) }
 
         // ① 先刷新索引（失败不致命：可能是半成品缓存，先清再试一次）
-        if (!step(
+        // fix.9：索引在 APT_LISTS_FRESH_MS 内刷新过就跳过 update（单次 35~37s）；
+        // 若随后 -d install 失败，再强制 update 重试一次，防止旧索引导致假「找不到包」。
+        val listsFresh = aptListsFresh(option)
+        if (listsFresh) {
+            sb.append("$ apt-get update\n[skipped: lists fresh]\n")
+        } else if (!step(
                 "apt-get update",
                 APT_GET,
                 listOf("-o", APT_SANDBOX_OFF, "update"),
@@ -1597,18 +1786,21 @@ class LinuxEnvironmentManager(private val ctx: Context) {
                 listOf("-c", "rm -rf /var/lib/apt/lists/partial 2>/dev/null || true; mkdir -p /var/lib/apt/lists/partial 2>/dev/null || true"),
                 60_000,
                 skipReady = true,
+                option = option,
             )
-            step("apt-get update (retry)", APT_GET, listOf("-o", APT_SANDBOX_OFF, "update"))
+            if (!step("apt-get update (retry)", APT_GET, listOf("-o", APT_SANDBOX_OFF, "update"))) {
+                sb.append("!! apt-get update failed twice: package index unavailable (network/mirror)\n")
+                return AptResult(false, sb.toString())
+            }
         }
 
         // ② 只下载
-        if (!step(
-                "apt-get -d install",
-                APT_GET,
-                listOf("-o", APT_SANDBOX_OFF, "-y", "--no-install-recommends", "-d", "install") + packages,
-            )
-        ) {
-            return AptResult(false, sb.toString())
+        val dlArgs = listOf("-o", APT_SANDBOX_OFF, "-y", "--no-install-recommends", "-d", "install") + packages
+        if (!step("apt-get -d install", APT_GET, dlArgs)) {
+            val retried = listsFresh &&
+                step("apt-get update (forced after stale-index miss)", APT_GET, listOf("-o", APT_SANDBOX_OFF, "update")) &&
+                step("apt-get -d install (retry)", APT_GET, dlArgs)
+            if (!retried) return AptResult(false, sb.toString())
         }
 
         // ③ 从 cache 直接 dpkg -i（glob 交给 sh 展开：容器内没有 Kotlin 侧的目录枚举）
@@ -1631,29 +1823,75 @@ class LinuxEnvironmentManager(private val ctx: Context) {
         //   出来的真 PIE，④ 的 quirks 还没来得及 divert 它），但 deb 已解包完毕，
         //   ④/⑤ 能把半配置的包收尾成功。真机时序实证（2026-11-13）：fresh rootfs
         //   首装报 libc-bin 139，quirks + configure 之后 Setting up 成功、无残留报错。
-        step(
-            "dpkg -i",
-            "/bin/sh",
-            listOf(
-                "-c",
-                "set -- /var/cache/apt/archives/*.deb; [ -e \"\$1\" ] && dpkg --force-not-root -i \"\$@\" || true",
-            ),
-        )
-
-        // ④/⑤ 收尾：quirks（ldconfig shim 就位）→ configure（幂等）。
-        // 整体成败以这一步为准：救得回来才算成功，救不回来（非 0）如实报失败，
-        // 输出里已带真实原因。
-        val configureOk = LinuxRootfsCatalog.postInstallArgv(option)
-            .fold(true) { acc, argv ->
+        // ★「dpkg -i + configure」要**交替最多 3 轮**（v1.7.x，issue #132）。
+        //
+        //   dpkg -i 在一个批次里按**参数顺序**解包，而 Pre-Depends 要求被依赖的
+        //   包**已经 configured**，不只是 unpacked。实测（全新 ubuntu-base、
+        //   python3 + python3-pip、cache 里 156 个 deb）：
+        //       python3 pre-depends on python3-minimal (= 3.12.3-0ubuntu2.1)
+        //         python3-minimal is unpacked, but has never been configured.
+        //       dpkg: error processing python3_...deb (--install):
+        //        pre-dependency problem - not installing python3
+        //   → python3 元包根本没进 dpkg 数据库，python3-pip / setuptools /
+        //   wheel 全卡在 iU —— 正是报告人 #132 ① 描述的现象。
+        //
+        //   ★关键：**光跑两趟 dpkg -i 没用**（第一版就是这么改的，实测仍红）。
+        //   python3-minimal 在第 1 趟里只是 unpacked，必须由 configure 把它推到
+        //   installed，第 2 趟的 python3 才能过 pre-depends 检查。所以节奏必须是
+        //       i → configure → i → configure → (i)
+        //   实测（同一容器、同一批 deb）：交替 2 轮后 `dpkg -l | grep -c iU` = 0，
+        //   python3 / python3-pip 都是 ii，`python3 -V` = 3.12.3，
+        //   `pip3 --version` = 24.0，标准库 asyncio/json/ctypes/zipfile/shutil/
+        //   tarfile/http/multiprocessing/unittest/sqlite3/venv 全可 import。
+        //
+        //   上限 4 轮：真机实测「全新 ubuntu-base 装 python3+python3-pip」在
+        //   **第 3 轮**才收敛（round 1/2 都还 missing），4 轮是给依赖链多留一层
+        //   余量的经验值 —— 每轮对已装好的包是 no-op（几十毫秒），代价可忽略。
+        //   再多轮不会有新收益：都装不上的包是另一个问题，交给末尾的 verify
+        //   如实报缺，不许靠加轮次把它"等"出来。
+        //   不做「按依赖拓扑排序参数」：要解析每个 deb 的 Pre-Depends 再排图，
+        //   而交替轮次是最小、幂等、且不会算错的成本。
+        val configureArgv = LinuxRootfsCatalog.postInstallArgv(option)
+        // ★必须写成**一个**字符串字面量（不是两段拼接）。
+        //   `_test_linux_pkg_distro.py` 的 C3b 判据是「同一个字面量里既有
+        //   /var/cache/apt/archives/*.deb 又有 dpkg -i」—— 它断言的是语义，
+        //   但实现上按字面量扫；拆成两段会让这条**真的**变红（不是假红）。
+        val installShell =
+            "set -- /var/cache/apt/archives/*.deb; [ -e \"\$1\" ] || exit 0; dpkg --force-not-root -i \"\$@\" || true"
+        var configureOk = false
+        var rounds = 0
+        var missing = verifyAptInstalled(packages, option)
+        while (missing.isNotEmpty() && rounds < 4) {
+            rounds++
+            // ① 解包（rc 不作判据：libc-bin postinst 会在真 PIE 的 ldconfig 上
+            //    段错误，但 deb 已解包，后续 quirks + configure 能收尾）
+            step("dpkg -i (round $rounds)", "/bin/sh", listOf("-c", installShell))
+            // ② 收尾：quirks（ldconfig shim 就位）→ configure（把 unpacked 推到 installed）
+            configureOk = configureArgv.fold(true) { acc, argv ->
                 step(argv.joinToString(" "), argv.first(), argv.drop(1)) && acc
             }
+            missing = verifyAptInstalled(packages, option)
+            sb.append("round $rounds: missing=").append(missing.joinToString(",")).append('\n')
+        }
+        // apt 包会把绝对软链写到 /usr/lib/jvm、/etc/alternatives 等任意嵌套目录；
+        // 只扫 /usr/bin 覆盖不到真实目标，而在无 chroot 的 seccomp 容器里宿主内核
+        // 会按宿主根解析这些绝对目标。每轮 dpkg 收尾后统一把 rootfs 内的绝对软链
+        // 相对化，失败不影响装包判据，实际修复数写入 transcript 便于归因。
+        runCatching {
+            val relinked = RootfsModes.repairAbsoluteLinksDeep(rootfsDir(option))
+            if (relinked > 0) {
+                sb.append("normalized absolute symlinks: ").append(relinked).append('\n')
+                Log.i(TAG, "apt: normalized $relinked absolute symlink(s)")
+            }
+        }.onFailure {
+            Log.w(TAG, "apt: symlink normalization failed: " + it.message)
+        }
         // ⑥ 最后核对：请求的包**真的**进了 dpkg 数据库没有（v1.7.14）。
         //
         // 少了这一步就是假绿：③ 的 dpkg -i 明文「rc 不作判据」，而 configure 对
         // 未解包的包不报错、返回 0 —— 两者叠加，解包全失败也会被判成装成功。
         // 真机实证（2026-11-13）：cache 里 28 个 deb 齐、status 有 92 个包，
         // 但 `grep ^Package: curl` 是 0，界面却写了成功标记，之后永不重试。
-        val missing = verifyAptInstalled(packages)
         if (missing.isNotEmpty()) {
             sb.append("still missing after install: ").append(missing.joinToString(",")).append('\n')
             Log.w(TAG, "apt install reported success but these are not installed: " + missing.joinToString(","))
@@ -1671,42 +1909,30 @@ class LinuxEnvironmentManager(private val ctx: Context) {
             val body = head + sb.toString()
             f.writeText(if (body.length > 64_000) body.takeLast(64_000) else body)
         }.onFailure { Log.w(TAG, "apt transcript write failed: " + it.message) }
-        return AptResult(configureOk && missing.isEmpty(), sb.toString())
+        // 成败判据只有一个：⑥ 的终检 missing 是否为空（v1.7.14 的语义 + fix.6 修正）。
+        //
+        // fix.6 之前写的是 `configureOk && missing.isEmpty()`，有两个假阴性：
+        //   · 请求的包**全部已装**（missing 一进来就是空）→ while 循环零次进入，
+        //     configureOk 保持初值 false → 明明无事可做却报失败，调用方写
+        //     attempted 侧标记、触发无意义重试；
+        //   · 循环跑了且包都装上了，但最后一轮 quirks/configure 某步 rc 非 0
+        //     （quirks 脚本 set -e，见 LinuxRootfsCatalog）→ 与「③ 的 rc 不作
+        //     判据」的自家纪律矛盾。
+        // configureOk 只剩 transcript 诊断价值，不参与判据。
+        return AptResult(missing.isEmpty(), sb.toString())
     }
 
     /**
-     * 核对一批 apk 包是否真的装上了。返回仍然缺的那些。
+     * 这批包是不是真的都装上了。空列表 = 全在，否则是仍缺的包名。
      *
-     * 判据用 `apk info -e <pkg>`（exists）而不是退出码：
-     * apk 在「索引抓不到 / 镜像临时错误」时会逐包打 ERROR 并继续，
-     * 最后只装上了缓存里已有的那几个，退出码却仍可能是 0（实测 python3 那次是 12）。
-     * 两者都会让「装完了」的判断与「文件在不在」分叉。
-     *
-     * `apk info -e` 对每个包返回 0/1，所以这里必须**一次问一个**，
-     * 不能用 `apk info <a> <b>`（那条会把参数当成要匹配的模式，语义不同）。
-     * 但为省进程数，合并成一条 shell：把所有包丢进去循环，只回传缺的。
+     * 供 UI 层自愈 bootstrap 标记时核对用（LinuxActivity.healBootstrapMarker）。
+     * 为什么必须由这里出面：标记的语义是「这些包我装过」，UI 层能看到的
+     * 只有 bash / curl / node 三个探针文件，**看不到形态额外包装没装** ——
+     * 把「文件在」外推成「额外包也装了」写进标记，就是把缓存写成事实
+     * （实测后果：GUI 形态显示「已就绪」，点「开始画面」报 Xvfb: not found）。
      */
-    private fun verifyApkInstalled(packages: List<String>): List<String> {
-        if (packages.isEmpty()) return emptyList()
-        // 包名来自 RootfsCatalog 常量，不含引号/空格；仍做一次白名单式的清洗，
-        // 避免将来有人从用户输入拼进来。
-        val safe = packages.filter { it.matches(Regex("[A-Za-z0-9._+@-]+")) }
-        if (safe.isEmpty()) return packages
-        val script = safe.joinToString(" ") { p ->
-            "apk info -e '$p' >/dev/null 2>&1 || echo '$p'"
-        }
-        val r = LinuxContainerRunner.get(ctx).run(
-            "/bin/sh",
-            listOf("-c", script),
-            60_000L,
-            skipReady = true,
-        )
-        val missing = r.stdout.lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .toSet()
-        return packages.filter { it in missing }
-    }
+    fun missingPackages(option: LinuxRootfsCatalog.Option, packages: List<String>): List<String> =
+        verifyAptInstalled(packages, option)
 
     /**
      * 核对一批包是否真的 `install ok installed`。返回仍然缺的那些。
@@ -1718,13 +1944,14 @@ class LinuxEnvironmentManager(private val ctx: Context) {
      * `dpkg-query -W` 只要有一个参数包不存在就整体 rc=1，但存在的包照常打印，
      * 所以这里解析 stdout，不用 rc。
      */
-    private fun verifyAptInstalled(packages: List<String>): List<String> {
+    private fun verifyAptInstalled(packages: List<String>, option: LinuxRootfsCatalog.Option): List<String> {
         if (packages.isEmpty()) return emptyList()
         val r = LinuxContainerRunner.get(ctx).run(
             "/usr/bin/dpkg-query",
             listOf("-W", "-f=\${Package} \${Status}\n") + packages,
             60_000L,
             skipReady = true,
+            option = option,
         )
         val installed = HashSet<String>()
         r.stdout.lineSequence().forEach { line ->
@@ -1740,12 +1967,6 @@ class LinuxEnvironmentManager(private val ctx: Context) {
 
     /** apt 装包结果（带原始输出，纪律：跑不通必须贴原始报错） */
     data class AptResult(val ok: Boolean, val raw: String)
-
-    /** 打开内置的 rootfs 资产 */
-    private fun openAssetRootfs(assetPath: String): InputStream {
-        val raw = ctx.assets.open(assetPath)
-        return GZIPInputStream(BufferedInputStream(raw, 64 * 1024), 64 * 1024)
-    }
 
     // ==================== tar 解包 ====================
 
@@ -1940,9 +2161,6 @@ class LinuxEnvironmentManager(private val ctx: Context) {
                 }
             }
         }
-        // busybox 本体必须可执行（断言，不做静默容错）
-        File(root, "bin/busybox").takeIf { it.isFile }?.setExecutable(true, false)
-        File(root, "sbin/apk").takeIf { it.isFile }?.setExecutable(true, false)
     }
 
     private fun looksExecutable(f: File): Boolean {
@@ -2072,6 +2290,9 @@ class LinuxEnvironmentManager(private val ctx: Context) {
     }
 
     companion object {
+        /** fix.9：apt 索引新鲜期 6 小时 */
+        private const val APT_LISTS_FRESH_MS = 6L * 60 * 60 * 1000
+
     /** apt-get 的容器内路径（避免每处重复字面量） */
     private const val APT_GET = "/usr/bin/apt-get"
 
@@ -2094,16 +2315,6 @@ class LinuxEnvironmentManager(private val ctx: Context) {
 
         private const val TAG = "LinuxEnv"
 
-        /** 随包的 rootfs 资产（Alpine）。glibc 发行版见 [LinuxRootfsCatalog] */
-        private const val ASSET_ROOTFS = "linux/rootfs-bootstrap.tgz"
-
-        /**
-         * 资产版本号。与 tar 内容一起变更时递增 —— 但注意：**版本变化不会重装**
-         * （见 [ensureDeployed]），避免抹掉用户已装的软件；只有 [ensureDeployed]
-         * 传 force=true 才真重装。
-         */
-        const val ASSET_VERSION = "alpine-3.22.0-bootstrap"
-
         /** 部署完成标记 */
         private const val MARKER = ".dsh-deployed"
 
@@ -2119,6 +2330,12 @@ class LinuxEnvironmentManager(private val ctx: Context) {
                 "x86_64", "x86", "i686" -> false
                 else -> true
             }
+
+        /** APK 里的 setuid 兼容层（CMake target dsh_setuid_shim，见 src/main/cpp）。 */
+        private const val SETUID_SHIM_NAME = "dsh_setuid_shim"
+
+        /** 落地到 rootfs 后的名字：容器里通过 LD_PRELOAD=/usr/lib/<这个> 加载。 */
+        private const val SETUID_SHIM_FILE = "libdsh-setuid-shim.so"
 
         private val LINUX_RG_ASSET: String? =
             if (RUNNER_ABI_ARM64) "linux/rg-static-arm64" else null
@@ -2232,53 +2449,6 @@ class LinuxEnvironmentManager(private val ctx: Context) {
 
         /** 基础包安装完成标记（存在即视为已尝试，不重复装） */
         private const val BOOTSTRAP_MARKER = ".dsh-bootstrap"
-
-        /**
-         * apk 仓库地址 —— **必须按发行版版本分流**。
-         *
-         * ★原实现只有一份写死 v3.22 的常量，加了 Alpine 3.23 之后成了真 bug：
-         *   3.23 的 rootfs 会拿 3.22 的索引装包，等于把整个包系统往回降级。
-         *   3.23 里 musl 1.2.6 / gcc 15 的包依赖 3.23 的新 soname，装 3.22 的
-         *   旧包会缺依赖、甚至 `apk` 自己都跑不起来（它自己也来自该仓库）。
-         *
-         * 用 `mirrors` 段里的版本号注册表而不是写两遍字面量：以后加 3.24
-         * 只需要在 [APK_MIRROR_VERSION] 里加一行。
-         */
-        private val APK_MIRROR_VERSION: Map<LinuxRootfsCatalog.Family, String> = mapOf(
-            LinuxRootfsCatalog.Family.ALPINE to "v3.22",
-            LinuxRootfsCatalog.Family.ALPINE_EDGE to "v3.23",
-            // ★故意不登记 UBUNTU：它走 apt，apkRepositories 不该被调用。
-            //   登记成 v3.22 会让「误调」得到一个看似正常实则可笑的阿里云 Alpine
-            //   仓库地址 —— 比直接抛错更难查。缺登记 → error() 会立刻说出来。
-        )
-
-        /**
-         * 取该发行版的 apk 仓库地址。
-         *
-         * ★缺映射时 **fail-fast，不静默回落**。
-         *
-         * 原实现是 `?: "v3.22"`。那正是 8e91833f 修掉的那个严重 bug 的形态：
-         * 3.23 的 rootfs 拿 3.22 的索引装包 → 新 soname 依赖全找不到 → 连 `apk`
-         * 自己都可能起不来。把它写成"有个值"的缺省，等于让**下一次忘记登记**
-         * 的行为与那次事故完全一样，而且没有任何信号。
-         *
-         * 这里改成显式报错：加了新 Alpine 家族却忘了登记，构建期探针 G2/G3 会红；
-         * 真跑到运行时也会立刻炸出清晰原因，而不是悄悄降级。
-         *
-         * @throws IllegalStateException 该发行版没有 apk 仓库登记
-         */
-        fun apkRepositories(option: LinuxRootfsCatalog.Option): List<String> {
-            val v = APK_MIRROR_VERSION[option.family]
-                ?: error(
-                    "no apk mirror version registered for family '${option.family.id}'. " +
-                        "Add it to APK_MIRROR_VERSION — falling back silently would install " +
-                        "packages from the wrong Alpine release (see 8e91833f)."
-                )
-            return listOf(
-                "http://mirrors.aliyun.com/alpine/$v/main",
-                "http://mirrors.aliyun.com/alpine/$v/community",
-            )
-        }
 
         /**
          * 静态 hosts。

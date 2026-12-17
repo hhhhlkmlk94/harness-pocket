@@ -106,6 +106,21 @@ object ExtensionVersionPlan {
     }
 
     /**
+     * 一个只装了一部分的版本（用于修复）：优先 [prefer]，否则取已装包最多的版本。
+     * 没有任何部分版本时返回 null。
+     */
+    fun partial(inventory: List<VersionPresence>, prefer: String? = null): VersionPresence? {
+        val incomplete = inventory.filter { it.touched && !it.complete }
+        if (incomplete.isEmpty()) return null
+        if (prefer != null) incomplete.firstOrNull { it.versionId == prefer }?.let { return it }
+        return incomplete.maxByOrNull { it.present }
+    }
+
+    /** 该版本里还没装的包（保序）。 */
+    fun missingPackages(packages: List<String>, installed: Map<String, String>): List<String> =
+        packages.filter { !installed.containsKey(it) }
+
+    /**
      * 哪一颗胶囊该显示成「选中」。
      *
      * 优先反映**既成事实**（装的是哪版），而不是用户的点击意图 ——

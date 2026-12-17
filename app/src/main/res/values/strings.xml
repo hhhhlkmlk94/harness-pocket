@@ -617,7 +617,7 @@
     <string name="splash_mode_linux">Linux container</string>
     <string name="splash_mode_fallback">Native (fallback)</string>
     <string name="splash_mode_native_sub">bionic node · engine/lib</string>
-    <string name="splash_mode_linux_sub">musl node · full Linux userland</string>
+    <string name="splash_mode_linux_sub">glibc + apt · Ubuntu 24.04 userland</string>
     <string name="splash_mode_linux_sub_libc">%1$s node · full Linux userland</string>
     <string name="splash_ui_elapsed">Elapsed %1$s</string>
     <string name="splash_ui_phase_percent">This stage %1$d%%</string>
@@ -1387,17 +1387,17 @@
     <string name="linux_runner_ok">OK</string>
     <string name="linux_runner_missing">Missing</string>
     <string name="linux_action_deploy">Deploy Linux environment</string>
-    <string name="linux_action_deploy_sub">Unpack minimal Alpine rootfs (~8.5 MB)</string>
+    <string name="linux_action_deploy_sub">Download Ubuntu 24.04 (about 30 MB, 96 MB extracted)</string>
     <string name="linux_action_repair">Redeploy (wipe and reinstall)</string>
     <string name="linux_action_repair_sub">Deletes software installed inside the rootfs</string>
     <string name="linux_action_node">Install node</string>
     <string name="linux_action_node_sub">Required to run the DSH engine (~30 MB)</string>
     <string name="linux_action_devtools">Install dev tools</string>
-    <string name="linux_action_devtools_sub">node + git + make + gcc (~120 MB)</string>
+    <string name="linux_action_devtools_sub">build-essential + git + Python 3 (apt)</string>
     <string name="linux_action_terminal">Open Linux terminal</string>
-    <string name="linux_action_terminal_sub">A real PTY shell inside the Alpine container</string>
-    <string name="linux_console_hint">Type a command below; it runs inside a full Alpine Linux environment without root.</string>
-    <string name="linux_console_placeholder">e.g. apk add python3</string>
+    <string name="linux_action_terminal_sub">Open a real PTY terminal in the Ubuntu container</string>
+    <string name="linux_console_hint">Run commands in the full Ubuntu 24.04 environment (no root).</string>
+    <string name="linux_console_placeholder">e.g. apt-get update &amp;&amp; apt-get install -y git</string>
     <string name="linux_console_run">Run</string>
     <string name="linux_msg_deploying">Deploying Linux environment…</string>
     <string name="linux_msg_redeploying">Redeploying (wiping old rootfs)…</string>
@@ -1406,7 +1406,7 @@
     <string name="linux_err_no_runner">Linux runner missing from the APK</string>
     <string name="linux_err_bad_runner">Linux runner is not a fixed-base ET_EXEC; refusing to run</string>
     <string name="linux_err_env_not_ready">Linux environment not ready; deploy first</string>
-    <string name="setting_linux_sub">Full Alpine Linux userland without root: apk, compilers, scripts</string>
+    <string name="setting_linux_sub">Rootless Ubuntu 24.04: install packages with apt and build code</string>
     <string name="linux_engine_mode">Run DSH inside Linux</string>
     <string name="linux_mode_native">Current: native Android mode</string>
     <string name="linux_mode_active">Current: running inside the Linux container</string>
@@ -1416,7 +1416,7 @@
     <string name="linux_err_need_node">node is not installed in the Linux environment. Tap \"Install node\" above first.</string>
     <string name="linux_err_need_bash">The Linux environment is missing base packages (bash / curl). Tap "Repair" above to install them.</string>
     <string name="linux_distro_section">System image</string>
-    <string name="linux_distro_sub">Choose the Linux distribution. Alpine is small and bundled; Ubuntu uses glibc and can run more prebuilt binaries.</string>
+    <string name="linux_distro_sub">Only Ubuntu 24.04 (glibc, apt) is provided; first deploy needs a network download.</string>
     <string name="linux_distro_active">Active</string>
     <string name="linux_distro_installed">Installed</string>
     <string name="linux_distro_not_installed">Not installed</string>
@@ -1428,7 +1428,7 @@
     <string name="linux_err_disk_space">Not enough free space: need %1$s, available %2$s</string>
     <string name="linux_pkg_apt_note">apt uses a two-step install (download, then dpkg) because a one-shot install fails inside the container.</string>
     <string name="linux_action_glibc_node">Install node (official build)</string>
-    <string name="linux_action_glibc_node_sub">Node 22 prebuilt for glibc (~29 MB)</string>
+    <string name="linux_action_glibc_node_sub">Official Node 24.9 build for glibc (about 30 MB)</string>
 
     <string name="ext_subtitle_linux">%1$s container · %2$d of %3$d installed</string>
     <string name="ext_linux_unavailable">Not available in the container: %1$s</string>
@@ -1502,6 +1502,12 @@
     <string name="ext_linux_state_installed">Installed</string>
     <string name="ext_linux_state_partial">Partially installed</string>
     <string name="ext_linux_state_unavailable">Unavailable here</string>
+    <string name="ext_linux_state_query_failed">Status unavailable</string>
+    <string name="linux_err_runtime_probe">Container runtime self-test failed: %1$s</string>
+    <string name="ext_linux_query_failed">Container package query failed: %1$s</string>
+    <string name="ext_linux_missing_packages">missing packages: %1$s</string>
+    <string name="ext_linux_missing_bins">missing commands: %1$s</string>
+    <string name="ext_operation_busy">Another operation for %1$s is still running</string>
     <string name="ext_state_linux_only">Linux mode only</string>
     <string name="ext_state_linux_only_hint">This extension is only available in Linux container mode. Switch the engine to Linux mode to install it.</string>
     <string name="ext_state_needs_root">Needs root</string>
@@ -1525,12 +1531,12 @@
     <string name="linux_screen_stop_sub">Stop the frame server, keep the last frame</string>
     <string name="linux_screen_started">Frame server started: /framesrv 1280x720</string>
     <string name="linux_screen_start_failed">Frame server failed to start: %1$s</string>
-    <string name="linux_screen_missing_gui">Container image is not a GUI build, or the GUI packages are missing. Switch the distro card to “Alpine · GUI” and let it finish installing (Xvfb + xterm), then try again.</string>
+    <string name="linux_screen_missing_gui">Only the Ubuntu base image is provided; install Xvfb/xterm with apt inside the container. Alpine GUI flavors were removed.</string>
     <string name="linux_screen_stopped">Frame server stopped</string>
     <string name="linux_screen_stop_failed">Failed to stop: %1$s</string>
     <!-- 手机形态返回：会话页首次按返回只提示，2 秒内再按才退出 -->
     <string name="back_exit_hint">Press back again to exit</string>
-    <string name="linux_pkg_dns_proxy_down">[Hint] Container DNS proxy is not running (currentPort=%1$d). packages cannot resolve hostnames without it; make sure the app is running and not killed by battery optimisation.</string>
+    <string name="linux_pkg_dns_proxy_down">[hint] Container DNS proxy is not running (currentPort=%1$d). apt needs it to redirect port 53 to a high port; check that the app is alive and not battery-optimized away.</string>
     <string name="linux_pkg_dns_proxy_up">[Hint] DNS proxy is listening on 127.0.0.1:%1$d but the container still cannot resolve. Check that the rootfs /etc/resolv.conf says "nameserver 127.0.0.1" and that this device can reach an upstream DNS.</string>
     <string name="linux_pkg_index_dns_hint">[Hint] If the output above mentions "temporary error" or "try again later", the cause is usually the container DNS, not a dead mirror.</string>
     <!-- 主题与配色页（v1.5.x） -->
@@ -1600,7 +1606,7 @@
     <string name="linux_flavor_unsupported_short">Unavailable</string>
     <string name="linux_capture_action">Capture compositor</string>
     <string name="linux_capture_action_sub">Grab any Wayland window via wlr-screencopy</string>
-    <string name="linux_capture_no_sway">sway not installed (apk add sway)</string>
+    <string name="linux_capture_no_sway">sway is not installed in the container (apt-get install -y sway)</string>
     <string name="linux_capture_no_wlshot">wlshot not built (sh /build_wlshot.sh)</string>
     <string name="linux_capture_no_socket">No Wayland socket (sway not running yet)</string>
     <string name="linux_capture_ok">Compositor frame captured</string>
@@ -1614,22 +1620,24 @@
 
     <!-- ===== Linux workspace: setup guide (v1.5.3 rework) ===== -->
     <string name="linux_guide_title_setup">Set up a Linux environment first</string>
-    <string name="linux_guide_body_setup">Pick a system image to install on this phone. Once it is in, you can run commands, install packages and use compilers inside the container.\n\nStart with plain Alpine: it ships inside the app, needs no network, and installs in seconds.</string>
+    <string name="linux_guide_body_setup">Ubuntu 24.04 is provided. The first deploy downloads about 30 MB; after extraction you can run commands, install packages and compile inside the container.</string>
     <string name="linux_guide_title_packages">Almost there - a few tools are missing</string>
     <string name="linux_guide_body_packages">The rootfs is installed, but %1$s is missing. It is required by every command-line tool in the container. Tap "Install missing" below.</string>
     <string name="linux_guide_title_ready">The container is ready</string>
-    <string name="linux_guide_body_ready">The Console section below runs Alpine commands directly. Install software with apk add, for example apk add python3 git gcc.\n\nTo let the AI use it too, open Settings > Permission center and enable "Linux container".</string>
+    <string name="linux_guide_body_ready">Use the command box below to run Ubuntu commands. Install packages with apt-get, e.g. apt-get install -y python3 git build-essential.
+
+To let AI use the container, enable the Linux container capability in Settings → Permissions.</string>
     <string name="linux_guide_hide">Hide guide</string>
     <string name="linux_guide_show">Show guide</string>
-    <string name="linux_flavor_base_use">bash / curl / certificates only - run commands, install packages</string>
+    <string name="linux_flavor_base_use">Ubuntu base environment (the only flavor)</string>
     <string name="linux_flavor_dev_use">gcc, make, git, Python - compile code and write programs</string>
     <string name="linux_flavor_gui_use">Xvfb, xterm - required for container screen and touch</string>
     <string name="linux_group_base">Base environment</string>
-    <string name="linux_group_base_sub">Install this first; add forms later as needed</string>
+    <string name="linux_group_base_sub">Deploy Ubuntu base first, then install packages as needed</string>
     <string name="linux_group_more">More forms</string>
-    <string name="linux_group_more_sub">Same rootfs - only decides what gets installed on first boot</string>
+    <string name="linux_group_more_sub">Not used in Ubuntu-only mode</string>
     <string name="linux_group_other">Other distributions</string>
-    <string name="linux_group_other_sub">glibc based: runs more prebuilt binaries, larger download</string>
+    <string name="linux_group_other_sub">Not used in Ubuntu-only mode</string>
     <string name="linux_cost_line">Download %1$s - %2$s on disk</string>
     <string name="linux_next_steps">Next steps</string>
     <string name="linux_next_install_pkgs">Install missing</string>
@@ -1637,7 +1645,7 @@
     <string name="linux_next_open_terminal">Run commands in the container</string>
     <string name="linux_next_open_terminal_sub">Use the Console below, or let the AI call /dev/linux/exec</string>
     <string name="linux_pkgs_ok">All dependencies present</string>
-    <string name="linux_pkg_trigger_note">[Note] The ERROR and create pipe lines above are NOT an install failure. They come from apk post-install scripts trying to do things the system forbids to a non-root Android app: creating a pipe, changing file owners and directory permissions. The packages themselves are installed and listed in the apk database, verified just now, so they are ready to use.</string>
+    <string name="linux_pkg_trigger_note">[note] Ubuntu dpkg/apt package state is verified after install; ldconfig is replaced by a compatibility shim.</string>
     <string name="linux_diag_title">--- Diagnosis ---</string>
     <string name="linux_diag_proxy_port">DNS proxy port:</string>
     <string name="linux_diag_dns_log_tail">Proxy log (engine/dns.log) tail:</string>
@@ -1851,7 +1859,7 @@
     <string name="linux_workbench_busy_blocked">Another operation is still running. Try again when it finishes</string>
     <string name="linux_workbench_not_ready">The container is not ready yet: %1$s</string>
     <string name="linux_workbench_delete_title">Delete %1$s?</string>
-    <string name="linux_workbench_delete_body">This removes every file of this image and the software installed in it (%1$s). It cannot be undone. The Base, Dev and GUI variants of one distribution share the same files and are removed together.</string>
+    <string name="linux_workbench_delete_body">This deletes the image files and all installed software (%1$s); it cannot be undone.</string>
     <string name="linux_workbench_delete_running">Programs are still running inside this image (the engine, a container terminal or the screen service). Switch the engine mode back to native and restart the engine, close those, then delete it</string>
     <string name="linux_workbench_delete_done">Deleted %1$s, freed %2$s</string>
     <string name="linux_workbench_delete_partial">%1$d items could not be deleted</string>
@@ -1985,4 +1993,8 @@ The engine will stop, packages will be reinstalled on this phone, then the engin
     <string name="kernel_warning">Uses the runtime\'s own npm. Needs network; takes 2–8 minutes. Keep the app in the foreground; the engine restarts when done.</string>
     <string name="kernel_done">Upgrade finished, engine restarted</string>
     <string name="kernel_failed">Upgrade failed — rolled back</string>
+    <string name="ext_empty_filter">No extension matches the current filter</string>
+    <string name="ext_filter_all">All</string>
+    <string name="ext_filter_show_all">Show all</string>
+    <string name="ext_filter_title">Filter by category</string>
 </resources>

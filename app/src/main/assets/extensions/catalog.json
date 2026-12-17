@@ -212,33 +212,35 @@
       "iconRes": "ic_ext_perl"
     },
     {
-      "id": "zig",
-      "name": "Zig",
+      "id": "mono",
+      "name": "Mono",
       "category": "Language runtimes",
       "categoryKey": "lang",
-      "desc": "Zig 0.14 — also usable as a C/C++ cross-compiler (zig cc)",
+      "desc": "Mono runtime + C# compiler (mono / mcs / csc), the base Il2CppDumper-style reverse tools need",
       "bins": [
-        "zig"
+        "mono",
+        "mcs",
+        "csc"
       ],
       "packages": [
-        "zig"
+        "mono",
+        "mono-libs"
       ],
-      "iconRes": "ic_ext_zig"
+      "iconRes": "ic_ext_mono"
     },
     {
-      "id": "bun",
-      "name": "Bun",
+      "id": "dotnet",
+      "name": ".NET 8 SDK",
       "category": "Language runtimes",
       "categoryKey": "lang",
-      "desc": "Bun 1.4 — JavaScript/TypeScript runtime and bundler, a drop-in much faster alternative to Node.js (bun / bunx)",
+      "desc": ".NET 8 LTS SDK (dotnet CLI): build and run C# / F# / VB projects, publish self-contained binaries",
       "bins": [
-        "bun",
-        "bunx"
+        "dotnet"
       ],
       "packages": [
-        "bun"
+        "dotnet-sdk-8.0"
       ],
-      "iconRes": "ic_ext_bun"
+      "iconRes": "ic_ext_dotnet"
     },
     {
       "id": "clang",
@@ -340,7 +342,7 @@
       "name": "Android build tools",
       "category": "Build & tooling",
       "categoryKey": "build",
-      "desc": "aapt / aapt2 / apksigner / gradle / d8 — dex-compile, package and sign APKs on the phone",
+      "desc": "aapt / aapt2 / apksigner / gradle / zipalign — compile resources, package and sign APKs; d8/r8 are in the R8 entry",
       "bins": [
         "aapt",
         "aapt2",
@@ -409,7 +411,7 @@
       "name": "Autoconf / Automake / Libtool",
       "category": "Build & tooling",
       "categoryKey": "build",
-      "desc": "The classic ./configure && make toolchain for C/C++ projects",
+      "desc": "Autoconf / Automake / Libtool build tooling; Ubuntu recipe also installs libtool-bin",
       "bins": [
         "autoconf",
         "automake",
@@ -443,7 +445,7 @@
       "name": "Ninja",
       "category": "Build & tooling",
       "categoryKey": "build",
-      "desc": "Ninja build system; meson itself is not packaged by Termux (Linux mode installs it from Alpine)",
+      "desc": "Ninja build system; the Ubuntu recipe also installs meson",
       "bins": [
         "ninja"
       ],
@@ -487,7 +489,7 @@
       "name": "C/C++ Dev Headers",
       "category": "Build & tooling",
       "categoryKey": "build",
-      "desc": "C/C++ headers: openssl + zlib + the Android NDK sysroot (stdio.h and friends)",
+      "desc": "C/C++ development headers: OpenSSL, zlib, libc, XML, XSLT, compression, SQLite and readline",
       "bins": [
         "openssl"
       ],
@@ -514,130 +516,90 @@
       "iconRes": "ic_ext_nasm"
     },
     {
-      "id": "sqlite",
-      "name": "SQLite",
-      "category": "System & media",
-      "categoryKey": "media",
-      "desc": "sqlite3 command line for querying and debugging local databases",
+      "id": "r8",
+      "name": "R8 / D8 / Retrace",
+      "category": "Build & tooling",
+      "categoryKey": "build",
+      "desc": "Android DEX compiler (d8), optimizer/shrinker (r8) and stack-trace retrace tool from Google R8 9.6.3",
       "bins": [
-        "sqlite3"
+        "d8",
+        "r8",
+        "retrace"
       ],
       "packages": [
-        "sqlite"
+        "dsh-script:r8"
       ],
-      "iconRes": "ic_ext_sqlite"
+      "iconRes": "ic_ext_android_buildtools",
+      "linuxOnly": true
     },
     {
-      "id": "ffmpeg",
-      "name": "FFmpeg",
-      "category": "System & media",
-      "categoryKey": "media",
-      "desc": "The full audio/video set for transcoding, trimming and frame extraction (ffmpeg/ffprobe)",
-      "bins": [
-        "ffmpeg",
-        "ffprobe"
-      ],
+      "id": "android-platform-34",
+      "name": "Android SDK Platform 34",
+      "category": "Build & tooling",
+      "categoryKey": "build",
+      "desc": "Android 14 (API 34) platform: android.jar for compiling Android apps",
+      "bins": [],
       "packages": [
-        "ffmpeg"
+        "dsh-script:android-platform-34"
       ],
-      "iconRes": "ic_ext_ffmpeg"
+      "iconRes": "ic_ext_android_buildtools",
+      "linuxOnly": true
     },
     {
-      "id": "imagemagick",
-      "name": "ImageMagick",
-      "category": "System & media",
-      "categoryKey": "media",
-      "desc": "Image format conversion, resizing and compositing (the magick command)",
-      "bins": [
-        "magick",
-        "convert"
-      ],
+      "id": "android-platform-35",
+      "name": "Android SDK Platform 35",
+      "category": "Build & tooling",
+      "categoryKey": "build",
+      "desc": "Android 15 (API 35) platform: android.jar for compiling Android apps",
+      "bins": [],
       "packages": [
-        "imagemagick"
+        "dsh-script:android-platform-35"
       ],
-      "iconRes": "ic_ext_imagemagick"
+      "iconRes": "ic_ext_android_buildtools",
+      "linuxOnly": true
     },
     {
-      "id": "openssh",
-      "name": "OpenSSH",
-      "category": "System & media",
-      "categoryKey": "media",
-      "desc": "ssh/scp/sftp clients for remote servers and git remotes",
-      "bins": [
-        "ssh",
-        "scp"
-      ],
+      "id": "android-platform-36",
+      "name": "Android SDK Platform 36",
+      "category": "Build & tooling",
+      "categoryKey": "build",
+      "desc": "Android 16 (API 36) platform: android.jar for compiling Android apps",
+      "bins": [],
       "packages": [
-        "openssh"
+        "dsh-script:android-platform-36"
       ],
-      "iconRes": "ic_ext_openssh"
+      "iconRes": "ic_ext_android_buildtools",
+      "linuxOnly": true
     },
     {
-      "id": "android-tools",
-      "name": "ADB / Fastboot",
-      "category": "System & media",
-      "categoryKey": "media",
-      "desc": "adb / fastboot clients (paired with Root mode you can drive adb on-device)",
+      "id": "android-ndk",
+      "name": "Android NDK r31-beta1 (ARM64)",
+      "category": "Build & tooling",
+      "categoryKey": "build",
+      "desc": "ARM64-host Android NDK r31-beta1: clang, sysroot, libc++ and ndk-build for native .so builds",
       "bins": [
-        "adb",
-        "fastboot"
+        "ndk-build"
       ],
       "packages": [
-        "android-tools"
+        "dsh-script:android-ndk"
       ],
-      "iconRes": "ic_ext_android_tools"
+      "iconRes": "ic_ext_android_buildtools",
+      "linuxOnly": true
     },
     {
-      "id": "vim",
-      "name": "Vim",
-      "category": "System & media",
-      "categoryKey": "media",
-      "desc": "The full terminal editor (syntax highlighting, multiple buffers), replacing toybox vi",
+      "id": "qemu-amd64",
+      "name": "QEMU x86_64 user mode",
+      "category": "Build & tooling",
+      "categoryKey": "build",
+      "desc": "Optional qemu-user + minimal x86_64 sysroot; explicit amd64 wrapper, no binfmt_misc and no root",
       "bins": [
-        "vim"
+        "amd64"
       ],
       "packages": [
-        "vim"
+        "dsh-script:qemu-amd64"
       ],
-      "iconRes": "ic_ext_vim"
-    },
-    {
-      "id": "llama-cpp",
-      "name": "llama.cpp (local inference)",
-      "category": "System & media",
-      "categoryKey": "media",
-      "desc": "Local LLM/embedding inference (llama-server, llama-cli) — powers the on-device fast-path picker",
-      "bins": [
-        "llama-server",
-        "llama-cli",
-        "llama-embedding"
-      ],
-      "packages": [
-        "llama-cpp"
-      ],
-      "iconRes": "ic_ext_llama"
-    },
-    {
-      "id": "media-tools",
-      "name": "Media toolkit",
-      "category": "System & media",
-      "categoryKey": "media",
-      "desc": "mpv / sox / yt-dlp / mediainfo / ffmpegthumbnailer — play, convert, probe and fetch media",
-      "bins": [
-        "mpv",
-        "sox",
-        "yt-dlp",
-        "ffmpegthumbnailer",
-        "mediainfo"
-      ],
-      "packages": [
-        "mpv",
-        "sox",
-        "python-yt-dlp",
-        "ffmpegthumbnailer",
-        "mediainfo"
-      ],
-      "iconRes": "ic_ext_mediakit"
+      "iconRes": "ic_ext_android_buildtools",
+      "linuxOnly": true
     },
     {
       "id": "gdb",
@@ -686,7 +648,7 @@
       "name": "gcovr + lcov",
       "category": "Debugging",
       "categoryKey": "debug",
-      "desc": "Code coverage report generators (Alpine only — Termux does not package them)",
+      "desc": "Code coverage report generators (Linux mode only — Termux does not package them)",
       "bins": [
         "gcovr",
         "lcov"
@@ -839,29 +801,11 @@
       "iconRes": "ic_ext_ltrace"
     },
     {
-      "id": "net-tools",
-      "name": "Packet & socket tools",
-      "category": "Reverse engineering",
-      "categoryKey": "reverse",
-      "desc": "nmap + socat + netcat: port scans, raw sockets and relay pipes",
-      "bins": [
-        "nmap",
-        "socat",
-        "netcat-openbsd"
-      ],
-      "packages": [
-        "nmap",
-        "socat",
-        "netcat-openbsd"
-      ],
-      "iconRes": "ic_ext_nettools"
-    },
-    {
       "id": "apk-reverse",
       "name": "APK reverse suite",
       "category": "Reverse engineering",
       "categoryKey": "reverse",
-      "desc": "apktool + jadx + dex2jar sharing one JDK: decode resources, decompile to Java, convert dex to jar",
+      "desc": "apktool + smali/baksmali + Procyon decompiler; jadx, dex2jar, CFR and Vineflower are separate entries",
       "bins": [
         "apktool",
         "jadx",
@@ -876,37 +820,131 @@
       "iconRes": "ic_ext_apkreverse"
     },
     {
-      "id": "cross-arm-none-eabi",
-      "name": "ARM Cortex-M toolchain",
-      "category": "Cross compiling",
-      "categoryKey": "cross",
-      "desc": "gcc-arm-none-eabi + openocd: bare-metal ARM Cortex-M (Alpine only)",
+      "id": "jadx",
+      "name": "JADX",
+      "category": "Reverse engineering",
+      "categoryKey": "reverse",
+      "desc": "jadx 1.5.7 CLI: APK/DEX to Java decompiler with smali and resource decoding",
       "bins": [
-        "arm-none-eabi-gcc",
-        "openocd"
+        "jadx"
       ],
       "packages": [
-        "gcc-arm-none-eabi",
-        "openocd"
+        "dsh-script:jadx"
       ],
-      "iconRes": "ic_ext_cross_arm",
+      "iconRes": "ic_ext_apkreverse",
       "linuxOnly": true
     },
     {
-      "id": "cross-aarch64-elf",
-      "name": "AArch64 bare-metal toolchain",
-      "category": "Cross compiling",
-      "categoryKey": "cross",
-      "desc": "gcc-aarch64-none-elf + dtc: AArch64 bare-metal and device tree (Alpine only)",
+      "id": "dex2jar",
+      "name": "dex2jar",
+      "category": "Reverse engineering",
+      "categoryKey": "reverse",
+      "desc": "dex2jar 2.4: convert classes.dex to a Java JAR for Java decompilers",
       "bins": [
-        "aarch64-none-elf-gcc",
-        "dtc"
+        "d2j-dex2jar"
       ],
       "packages": [
-        "gcc-aarch64-none-elf",
-        "dtc"
+        "dsh-script:dex2jar"
       ],
-      "iconRes": "ic_ext_cross_aarch64",
+      "iconRes": "ic_ext_apkreverse",
+      "linuxOnly": true
+    },
+    {
+      "id": "cfr",
+      "name": "CFR decompiler",
+      "category": "Reverse engineering",
+      "categoryKey": "reverse",
+      "desc": "CFR 0.152 Java decompiler: decompile class files and JARs from the command line",
+      "bins": [
+        "cfr"
+      ],
+      "packages": [
+        "dsh-script:cfr"
+      ],
+      "iconRes": "ic_ext_apkreverse",
+      "linuxOnly": true
+    },
+    {
+      "id": "vineflower",
+      "name": "Vineflower decompiler",
+      "category": "Reverse engineering",
+      "categoryKey": "reverse",
+      "desc": "Vineflower 1.12.0 Java decompiler: modern Fernflower fork for class/JAR analysis",
+      "bins": [
+        "vineflower"
+      ],
+      "packages": [
+        "dsh-script:vineflower"
+      ],
+      "iconRes": "ic_ext_apkreverse",
+      "linuxOnly": true
+    },
+    {
+      "id": "bundletool",
+      "name": "bundletool",
+      "category": "Reverse engineering",
+      "categoryKey": "reverse",
+      "desc": "bundletool 1.18.3: build, inspect and extract Android App Bundles and APK sets",
+      "bins": [
+        "bundletool"
+      ],
+      "packages": [
+        "dsh-script:bundletool"
+      ],
+      "iconRes": "ic_ext_apkreverse",
+      "linuxOnly": true
+    },
+    {
+      "id": "apkeditor",
+      "name": "APKEditor",
+      "category": "Reverse engineering",
+      "categoryKey": "reverse",
+      "desc": "APKEditor 1.4.9: inspect and edit APK resources, manifest and split packages",
+      "bins": [
+        "apkeditor"
+      ],
+      "packages": [
+        "dsh-script:apkeditor"
+      ],
+      "iconRes": "ic_ext_apkreverse",
+      "linuxOnly": true
+    },
+    {
+      "id": "android-python",
+      "name": "Android Python reverse toolkit",
+      "category": "Reverse engineering",
+      "categoryKey": "reverse",
+      "desc": "Ubuntu Python libraries for Android/ELF work: androguard, pyelftools, capstone, unicorn and keystone",
+      "bins": [
+        "python3",
+        "androguard"
+      ],
+      "packages": [
+        "python3",
+        "python3-pip",
+        "python3-venv",
+        "python3-pyelftools",
+        "python3-capstone",
+        "python3-unicorn",
+        "python3-keystone",
+        "androguard"
+      ],
+      "iconRes": "ic_ext_python",
+      "linuxOnly": true
+    },
+    {
+      "id": "lief",
+      "name": "LIEF Python library",
+      "category": "Reverse engineering",
+      "categoryKey": "reverse",
+      "desc": "LIEF 1.0.0: parse, modify and rebuild ELF/PE/APK structures from Python",
+      "bins": [
+        "python3"
+      ],
+      "packages": [
+        "dsh-script:lief"
+      ],
+      "iconRes": "ic_ext_python",
       "linuxOnly": true
     },
     {
@@ -942,25 +980,11 @@
       "iconRes": "ic_ext_clitools"
     },
     {
-      "id": "shell-prompt",
-      "name": "Shell prompt",
-      "category": "Terminal tools",
-      "categoryKey": "cli",
-      "desc": "starship: a fast, cross-shell prompt with git status and language versions",
-      "bins": [
-        "starship"
-      ],
-      "packages": [
-        "starship"
-      ],
-      "iconRes": "ic_ext_prompt"
-    },
-    {
       "id": "uv",
       "name": "uv (fast Python installer)",
       "category": "Terminal tools",
       "categoryKey": "cli",
-      "desc": "uv: installs Python packages 10–100x faster than pip, and manages tool environments",
+      "desc": "uv: installs Python packages quickly and manages isolated tool environments (ARM64 Linux binary in the Ubuntu recipe)",
       "bins": [
         "uv",
         "uvx"
@@ -975,7 +999,7 @@
       "name": "Python packaging",
       "category": "Terminal tools",
       "categoryKey": "cli",
-      "desc": "poetry + pipx: project dependency management and isolated CLI tool installs (Alpine only)",
+      "desc": "poetry + pipx: project dependency management and isolated CLI tool installs (Ubuntu Linux mode)",
       "bins": [
         "poetry",
         "pipx"
@@ -988,102 +1012,35 @@
       "linuxOnly": true
     },
     {
-      "id": "net-tunnel",
-      "name": "Tunnel & relay",
-      "category": "Networking",
-      "categoryKey": "net",
-      "desc": "WireGuard / n2n / frp — build a private overlay network or expose a local port, needs root for /dev/net/tun",
+      "id": "android-l10n",
+      "name": "Android localization toolkit",
+      "category": "Terminal tools",
+      "categoryKey": "cli",
+      "desc": "Translation and text tooling for APK localization: translate-toolkit, polib, Babel, lxml, gettext, xmllint and csvkit",
       "bins": [
-        "wg",
-        "wg-quick",
-        "edge",
-        "supernode",
-        "frpc",
-        "frps"
+        "pot2po",
+        "xgettext",
+        "xmllint",
+        "dos2unix",
+        "xmlstarlet",
+        "csvcut"
       ],
       "packages": [
-        "wireguard-tools",
-        "n2n",
-        "frp"
+        "translate-toolkit",
+        "python3-polib",
+        "python3-babel",
+        "python3-lxml",
+        "python3-bs4",
+        "python3-openpyxl",
+        "python3-pandas",
+        "csvkit",
+        "dos2unix",
+        "gettext",
+        "libxml2-utils",
+        "xmlstarlet"
       ],
-      "iconRes": "ic_ext_tunnel",
-      "rootOnly": true
-    },
-    {
-      "id": "net-cloudflared",
-      "name": "Cloudflare Tunnel",
-      "category": "Networking",
-      "categoryKey": "net",
-      "desc": "cloudflared: expose a local service on a public hostname without opening a port (Termux only)",
-      "bins": [
-        "cloudflared"
-      ],
-      "packages": [
-        "cloudflared"
-      ],
-      "iconRes": "ic_ext_cloudflared"
-    },
-    {
-      "id": "vpn-client",
-      "name": "VPN clients",
-      "category": "Networking",
-      "categoryKey": "net",
-      "desc": "tailscale / nebula / openvpn / openconnect — mesh VPN and enterprise VPN clients (Alpine only, needs root for tun)",
-      "bins": [
-        "tailscale",
-        "nebula",
-        "openvpn",
-        "openconnect"
-      ],
-      "packages": [
-        "tailscale",
-        "nebula",
-        "openvpn",
-        "openconnect"
-      ],
-      "iconRes": "ic_ext_vpn",
-      "linuxOnly": true,
-      "rootOnly": true
-    },
-    {
-      "id": "net-capture",
-      "name": "Packet capture",
-      "category": "Networking",
-      "categoryKey": "net",
-      "desc": "tcpdump / tshark / iftop / nethogs / mtr — capture traffic and see which app is eating the network (Alpine only, needs root)",
-      "bins": [
-        "tcpdump",
-        "tshark",
-        "iftop",
-        "nethogs",
-        "mtr"
-      ],
-      "packages": [
-        "tcpdump",
-        "tshark",
-        "iftop",
-        "nethogs",
-        "mtr"
-      ],
-      "iconRes": "ic_ext_capture",
-      "linuxOnly": true,
-      "rootOnly": true
-    },
-    {
-      "id": "net-bench",
-      "name": "Network diagnostics",
-      "category": "Networking",
-      "categoryKey": "net",
-      "desc": "iperf3 + traceroute: measure real throughput and trace the path to a host",
-      "bins": [
-        "iperf3",
-        "traceroute"
-      ],
-      "packages": [
-        "iperf3",
-        "traceroute"
-      ],
-      "iconRes": "ic_ext_netbench"
+      "iconRes": "ic_ext_clitools",
+      "linuxOnly": true
     }
   ]
 }

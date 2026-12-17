@@ -14,7 +14,7 @@ import java.io.File
  * |---|---|---|
  * | node | `filesDir/engine/bin/node`（bionic 动态） | rootfs 里的 musl node（`apk add nodejs`） |
  * | dsh 代码 | `filesDir/engine/lib/node_modules/...` | **同一份**，通过 bind 挂进容器 |
- * | 进程 | 直接 execve | `dsh_alpine` 容器内 execve |
+ * | 进程 | 直接 execve | `dsh_linux` + Cortex hook 容器内 execve |
  * | 工具链 | 无（要装扩展） | 完整 Linux（apk / gcc / python / git / ffmpeg） |
  *
  * ## 为什么引擎代码不复制进 rootfs
@@ -50,8 +50,8 @@ class LinuxEngineLauncher(private val ctx: Context) {
     fun readiness(): Readiness {
         val runner = EngineConfig.deployLinuxRunner(ctx)
             ?: return Readiness.Unavailable("Linux runner missing from APK (build configuration issue)")
-        if (!EngineConfig.isFixedBaseLinuxRunner(runner)) {
-            return Readiness.Unavailable("Linux runner is not a fixed-base ET_EXEC; refusing to run (would crash randomly)")
+        if (!EngineConfig.isLinuxRunner(runner)) {
+            return Readiness.Unavailable("Linux runner asset is not a valid Cortex launcher")
         }
 
         val st = env.status()
@@ -68,6 +68,12 @@ class LinuxEngineLauncher(private val ctx: Context) {
         // 下面所有静态检查与自愈都要用到这两个，提前取。
         val option = env.activeOption()
         val rootfs = env.rootfsDir(option)
+        if (!env.ensureCortexRuntime(option)) {
+            return Readiness.Unavailable("Cortex runtime setup failed")
+        }
+        if (!LinuxCortexRuntime.ensureAliases(ctx, rootfs)) {
+            return Readiness.Unavailable("Cortex bind alias is occupied by a real rootfs path")
+        }
 
         // 发行版配置（hosts / resolv.conf / 镜像源）：**幂等**，内容不一致才写。
         //
@@ -203,8 +209,8 @@ class LinuxEngineLauncher(private val ctx: Context) {
         //
         // 原来确实是这么干的（LinuxContainerRunner.run("/bin/busybox",
         // ["sh","-c","command -v node"], 30_000)），后果是**每次冷启都多一次
-        // 完整的容器 fork**：fork dsh_alpine → 打开 rootfs → 载入 musl interp
-        // （723KB）→ 载入 busybox → 跑 shell → 退出 → wait4。
+        // 完整的容器 fork**：启动 dsh_linux → 打开 rootfs → 载入 Ubuntu ld.so
+        // + Cortex hook → 跑 shell → 退出 → wait4。
         // 实测这段稳定吃 200~280ms，而它要回答的问题只是「node 在不在」。
         //
         // 现在直接看文件：rootfs 宿主路径下有没有 usr/bin/node（或 bin/node）。
@@ -214,11 +220,7 @@ class LinuxEngineLauncher(private val ctx: Context) {
         // node 位置随发行版不同：
         //   Alpine - apk add nodejs 落在 usr/bin/node
         //   Ubuntu - Node 官方预编译包解到 /opt/node/bin/node（apt 源里没有 22）
-        val nodeRel = when (option.nodeStrategy) {
-            LinuxRootfsCatalog.NodeStrategy.APK_PACKAGE -> listOf("usr/bin/node", "bin/node")
-            LinuxRootfsCatalog.NodeStrategy.OFFICIAL_TARBALL ->
-                listOf(LinuxRootfsCatalog.GLIBC_NODE_PATH.trimStart('/'))
-        }
+        val nodeRel = listOf(LinuxRootfsCatalog.GLIBC_NODE_PATH.trimStart('/'))
         val hasNode = nodeRel.any { File(rootfs, it).isFile }
         if (!hasNode) {
             return Readiness.NeedsPackages(
@@ -264,6 +266,16 @@ class LinuxEngineLauncher(private val ctx: Context) {
         // ★基础包**不在这里装**：ensureDeployed() 已在部署阶段同步装完并写
         // `.dsh-bootstrap` 标记。冷启路径只做纯本地判断，一次联网都不做。
         // 详见 LinuxContainerRunner.ensureReady() 里同一段注释的代价说明。
+        //
+        // 文件检查不是可运行性证明（issue #125：文件齐全却 rc=139）。最后启动
+        // 一次最小 guest 命令；成功结果按 loader 摘要 + rootfs 版本缓存，失败结果
+        // 只短时缓存，避免 UI 刷新反复触发超时。
+        val probe = runCatching { LinuxContainerRunner.get(ctx).probe(option) }.getOrNull()
+        if (probe == null || !probe.ok) {
+            return Readiness.Unavailable(
+                ctx.getString(R.string.linux_err_runtime_probe, probe?.detail ?: "container probe failed"),
+            )
+        }
         return Readiness.Ready(st)
     }
 
@@ -290,8 +302,8 @@ class LinuxEngineLauncher(private val ctx: Context) {
      * ## argv 结构
      *
      * ```
-     * dsh_alpine -m /eng:<engineRoot> -m /sdcard:<externalDir>
-     *            <rootfs 宿主路径> <musl interp> /usr/bin/node
+     * dsh_linux -m /eng:<engineRoot> -m /sdcard:<externalDir>   （-m 仅兼容保留）
+     *           <rootfs 宿主路径> <glibc interp> /opt/node/bin/node
      *            --expose-internals /eng/lib/node_modules/@deepseek-ai/dsh/lib/bin.js
      *            web --patch /eng/... --no-open
      * ```
@@ -319,12 +331,13 @@ class LinuxEngineLauncher(private val ctx: Context) {
         // bind 表：别名 + 宿主路径同名挂载（详见 buildBinds 的注释）
         val binds = buildBinds()
 
+        // Cortex's hook maps unknown paths into rootfs; DSH's virtual aliases are
+        // materialised here as rootfs symlinks so the engine and its children see
+        // the same /eng, /ws and /dsh view. Identity host paths need no symlink.
+        binds.forEach { b -> LinuxCortexRuntime.ensureAlias(rootfs, b.guest, b.host) }
+
         val argv = buildList {
             add(File(runner, RUNNER_NAME).absolutePath)
-            binds.forEach { b ->
-                add("-m")
-                add("${b.guest}:${b.host.absolutePath}")
-            }
             add(rootfs.absolutePath)
             // 动态链接器与 node 路径都跟随当前发行版：
             // 用 musl 的 interp 去载 glibc 的 node 会直接 "LOADER: preload FAIL"。
@@ -341,16 +354,17 @@ class LinuxEngineLauncher(private val ctx: Context) {
                 add("--require")
                 add(it)
             }
-            // 入口 JS 走 bind 后的 guest 路径
-            add("/eng/lib/node_modules/@deepseek-ai/dsh/lib/bin.js")
+            // 入口 JS 使用宿主可达的 `/data/...` 路径：Node 的 __dirname 因而也是
+            // host path，node-pty 的 dsh_pty_exec 不会被误判为 rootfs 内静态程序。
+            add(File(engineRoot, "lib/node_modules/@deepseek-ai/dsh/lib/bin.js").absolutePath)
             add("web")
-            // patch 参数用 guest 路径：patch 文件在 engine 目录下（已被 /eng bind）
+            // patch 文件同样使用宿主可达路径（Cortex hook 原生透传 /data）。
             patchPaths.forEach { p ->
                 val rel = runCatching { p.removePrefix(engineRoot.absolutePath).trimStart('/') }
                     .getOrDefault("")
                 if (rel.isNotEmpty()) {
                     add("--patch")
-                    add("/eng/$rel")
+                    add(File(engineRoot, rel).absolutePath)
                 }
             }
             add("--no-open")
@@ -366,6 +380,10 @@ class LinuxEngineLauncher(private val ctx: Context) {
             add("HOME=/dsh")
             add("TMPDIR=/tmp")
             add("TERM=xterm-256color")
+            add("CORTEX_ROOT=${rootfs.absolutePath}")
+            add("LANG=C.UTF-8")
+            add("LC_ALL=C.UTF-8")
+            add("SHELL=/bin/bash")
             add("DSH_HOME=/dsh")
             add("DSH_PROFILE=${runCatching { "web" }.getOrDefault("web")}")
             add("DSH_PROFILE_DIR=/dsh/profiles/web")
@@ -441,7 +459,7 @@ class LinuxEngineLauncher(private val ctx: Context) {
             //
             // 修法：把这些容器参数交给引擎侧的 node-pty 兼容层
             // （scripts/patch-node-pty-android.py 的 `containerWrap`），让它把
-            // 「exec shell」改写成「经 dsh_alpine 进容器再 exec shell」。
+            // 「exec shell」改写成「经 dsh_linux 进容器再 exec shell」。
             //
             // 为什么不在这边直接改 argv：终端是引擎在对端申请的，App 拿不到那次
             // spawn 的 argv，只能通过环境变量把「怎么进容器」告诉它。
@@ -449,8 +467,7 @@ class LinuxEngineLauncher(private val ctx: Context) {
             add("DSH_TERMINAL_RUNNER=${File(runner, RUNNER_NAME).absolutePath}")
             add("DSH_TERMINAL_ROOTFS=${rootfs.absolutePath}")
             add("DSH_TERMINAL_INTERP=${option.interpPath}")
-            // bind 表按「每行 guest:host」编码：路径可能带空格，不能用空格分隔。
-            add("DSH_TERMINAL_BINDS=${binds.joinToString("\n") { "${it.guest}:${it.host.absolutePath}" }}")
+            // The aliases are rootfs symlinks now; no legacy bind table is passed.
             // ⚠️ 不设 LD_LIBRARY_PATH / LD_PRELOAD：容器内是 musl 运行时，
             // 宿主的 bionic 库路径会让 musl 的 dlopen 走错路径。
         }
@@ -464,7 +481,17 @@ class LinuxEngineLauncher(private val ctx: Context) {
         //   内层 `env -i` 清掉，所以真正生效的是 [ChrootArgv.buildEngine] 里那份。
         //   这里把 env 也一并传给 buildEngine，保证两边是同一份值。
         if (Sandbox.resolve(ctx) == Sandbox.CHROOT) {
-            val envMap = envVars
+            // ★chroot 模式必须**剔除** DSH_TERMINAL_*（v1.8.3）。
+            //
+            // 那四个量是给「引擎在宿主命名空间」的 seccomp 模式用的：node-pty 兼容层
+            // 读到它们会把 `exec shell` 改写成「经 dsh_linux 进容器再 exec」。
+            // 而 chroot 模式下引擎**本来就跑在 rootfs 里**，再包一层等于在容器里
+            // 再起一个容器：rootfs / interp / bind 全是**宿主路径**，在 chroot 内
+            // 根本不存在 → 终端起不来（或退化成不可用）。
+            //
+            // 判断依据不是「有没有设变量」，而是「这一层是否已经在容器内」。
+            val envForChroot = envVars.filterNot { it.startsWith("DSH_TERMINAL_") }
+            val envMap = envForChroot
                 .mapNotNull { line ->
                     val i = line.indexOf('=')
                     if (i <= 0) null else line.substring(0, i) to line.substring(i + 1)
@@ -491,7 +518,7 @@ class LinuxEngineLauncher(private val ctx: Context) {
                     guestCwd = "/ws",
                 )
             }
-            Log.w(TAG, "chroot engine argv unavailable — falling back to seccomp")
+            Log.w(TAG, "chroot engine argv unavailable — falling back to Cortex runtime")
         }
 
         // 宿主侧工作目录：容器进程的 cwd 用 workspaces（guest 也是 /ws）
@@ -520,39 +547,20 @@ class LinuxEngineLauncher(private val ctx: Context) {
     fun apkAdd(packages: List<String>, timeoutMs: Long = 300_000L): LinuxContainerRunner.Result {
         if (packages.isEmpty()) return LinuxContainerRunner.Result(0, "", "")
         val option = env.activeOption()
-        return when (option.pkgManager) {
-            LinuxRootfsCatalog.PackageManager.APK -> LinuxContainerRunner.get(ctx).run(
-                guestPath = "/sbin/apk",
-                // --no-chown：容器按 App uid 运行，apk 给包内文件 chown 必被
-                // 内核拒成 EPERM；不加会逐文件刷屏并让退出码假失败。
-                args = listOf("add", "--no-progress", "--no-chown") + packages,
-                timeoutMs = timeoutMs,
-            )
-
-            // apt 侧必须两步（见 LinuxEnvironmentManager.installPackagesApt）
-            LinuxRootfsCatalog.PackageManager.APT -> {
-                val r = env.installPackagesApt(option, packages, timeoutMs)
-                LinuxContainerRunner.Result(if (r.ok) 0 else 1, r.raw, "")
-            }
-        }
+        val r = env.installPackagesApt(option, packages, timeoutMs)
+        return LinuxContainerRunner.Result(if (r.ok) 0 else 1, r.raw, "")
     }
 
     /** 已装包列表（Alpine: `apk info`；Ubuntu: `dpkg-query`） */
     fun apkList(): List<String> {
         val option = env.activeOption()
-        val r = when (option.pkgManager) {
-            LinuxRootfsCatalog.PackageManager.APK ->
-                LinuxContainerRunner.get(ctx).run("/sbin/apk", listOf("info"), 60_000)
-
-            LinuxRootfsCatalog.PackageManager.APT -> LinuxContainerRunner.get(ctx)
-                .run(
-                    "/usr/bin/dpkg-query",
-                    // 每行输出一个包名。字符串用 $ 转义 + \n：Kotlin 里 "\$" 是字面量 $，
-                    // "\n" 是换行，dpkg-query 的 -f 需要真实换行符。
-                    listOf("-f", "\${Package}\n", "-W"),
-                    60_000,
-                )
-        }
+        val r = LinuxContainerRunner.get(ctx).run(
+            "/usr/bin/dpkg-query",
+            // 每行输出一个包名。字符串用 $ 转义 + \n：Kotlin 里 "\$" 是字面量 $，
+            // "\n" 是换行，dpkg-query 的 -f 需要真实换行符。
+            listOf("-f", "\${Package}\n", "-W"),
+            60_000,
+        )
         return if (!r.ok) emptyList() else r.stdout.lines().map { it.trim() }.filter { it.isNotEmpty() }
     }
 
@@ -604,10 +612,7 @@ class LinuxEngineLauncher(private val ctx: Context) {
 
     /** 容器内 node 的绝对路径（跟随发行版） */
     fun nodePath(option: LinuxRootfsCatalog.Option = env.activeOption()): String =
-        when (option.nodeStrategy) {
-            LinuxRootfsCatalog.NodeStrategy.APK_PACKAGE -> NODE_IN_CONTAINER
-            LinuxRootfsCatalog.NodeStrategy.OFFICIAL_TARBALL -> LinuxRootfsCatalog.GLIBC_NODE_PATH
-        }
+        LinuxRootfsCatalog.GLIBC_NODE_PATH
 
     /**
      * 构造在容器内开一个**交互式登录 shell** 的 argv（供 PTY 会话用）。
@@ -639,12 +644,13 @@ class LinuxEngineLauncher(private val ctx: Context) {
 
         val binds = buildBinds()
 
+        // Cortex's hook maps unknown paths into rootfs; DSH's virtual aliases are
+        // materialised here as rootfs symlinks so the engine and its children see
+        // the same /eng, /ws and /dsh view. Identity host paths need no symlink.
+        binds.forEach { b -> LinuxCortexRuntime.ensureAlias(rootfs, b.guest, b.host) }
+
         val argv = buildList {
             add(File(runner, RUNNER_NAME).absolutePath)
-            binds.forEach { b ->
-                add("-m")
-                add("${b.guest}:${b.host.absolutePath}")
-            }
             add(rootfs.absolutePath)
             add(option.interpPath)
             add("/bin/sh")
@@ -667,6 +673,10 @@ class LinuxEngineLauncher(private val ctx: Context) {
             add("HOME=/dsh")
             add("TMPDIR=/tmp")
             add("TERM=xterm-256color")
+            add("CORTEX_ROOT=${rootfs.absolutePath}")
+            add("LANG=C.UTF-8")
+            add("LC_ALL=C.UTF-8")
+            add("SHELL=/bin/bash")
             add("DSH_HOME=/dsh")
             // 关掉宿主 bionic 的库路径：容器内是 musl
         }
@@ -778,11 +788,11 @@ class LinuxEngineLauncher(private val ctx: Context) {
     companion object {
         private const val TAG = "LinuxEngine"
 
-        /** 容器内 node 的路径（`apk add nodejs` 装到这里） */
-        const val NODE_IN_CONTAINER = "/usr/bin/node"
+        /** 容器内 node 的路径（Ubuntu 官方预编译 tarball 解到这里，见 GLIBC_NODE_PATH） */
+        const val NODE_IN_CONTAINER = "/opt/node/bin/node"
 
         /** 运行器文件名，与 EngineConfig 保持一致 */
-        private const val RUNNER_NAME = "dsh_alpine"
+        private const val RUNNER_NAME = "dsh_linux"
 
         /** 容器内 PATH，与 LinuxContainerRunner 保持一致 */
         /**
