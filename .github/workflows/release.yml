@@ -112,7 +112,7 @@ jobs:
             ready "$PKG" && { echo "$PKG already present"; continue; }
             OK=0
             for i in 1 2 3 4; do
-              if yes | "$SDKM" --install "$PKG" > sdk.log 2>&1 && ready "$PKG"; then OK=1; break; fi
+              if "$SDKM" --install "$PKG" > sdk.log 2>&1 && ready "$PKG"; then OK=1; break; fi
               echo "::warning::install $PKG attempt $i failed"; tail -n 20 sdk.log || true; sleep 20
             done
             [ "$OK" = 1 ] || { echo "::error::failed to install $PKG"; exit 1; }
