@@ -1,0 +1,209 @@
+name: release
+
+# Harness Pocket: build the Termux runtime, build a signed arm64 release APK,
+# verify signature, and publish a GitHub Release. Manual or tag-triggered only.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.8)"
+        required: true
+        type: string
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  ABI: arm64-v8a
+
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24.24.0"
+
+      - name: Install esbuild (WebView syntax floor)
+        run: npm i --no-save --no-audit --no-fund esbuild@0.28.2
+
+      - name: Build runtime (arm64-v8a)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq apt dpkg-dev zip unzip
+          chmod +x scripts/collect-termux-runtime.sh scripts/build-runtime.sh
+          ./scripts/build-runtime.sh --abi "$ABI" --out runtime.zip
+          ls -la runtime.zip runtime.json
+
+      - name: Verify runtime
+        run: ./scripts/build-runtime.sh --check runtime.zip --abi "$ABI"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: runtime
+          path: |
+            runtime.zip
+            runtime.json
+          retention-days: 3
+          if-no-files-found: error
+
+  build-apk:
+    needs: runtime
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: runtime
+          path: runtime-dist
+
+      - name: Decode release keystore
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+        run: |
+          set +x
+          if [ -z "$RELEASE_KEYSTORE_BASE64" ] || [ -z "$RELEASE_STORE_PASSWORD" ]; then
+            echo "::error::RELEASE_* secrets missing; refusing to build an unsigned release"
+            exit 1
+          fi
+          mkdir -p keystore
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 -d > keystore/dsh-release.keystore
+          chmod 600 keystore/dsh-release.keystore
+          echo "keystore ready: $(stat -c%s keystore/dsh-release.keystore) bytes"
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Install CMake 3.22.1 and NDK 26.1.10909125 (with retry)
+        env:
+          NDK_VERSION: "26.1.10909125"
+          CMAKE_VERSION: "3.22.1"
+        run: |
+          set -uo pipefail
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKM" ] || SDKM="$(command -v sdkmanager || true)"
+          [ -n "$SDKM" ] || { echo "::error::sdkmanager not found"; exit 1; }
+          ready() {
+            case "$1" in
+              "cmake;$CMAKE_VERSION") [ -f "$ANDROID_HOME/cmake/$CMAKE_VERSION/bin/cmake" ] ;;
+              "ndk;$NDK_VERSION") [ -f "$ANDROID_HOME/ndk/$NDK_VERSION/source.properties" ] ;;
+              *) return 1 ;;
+            esac
+          }
+          for PKG in "cmake;$CMAKE_VERSION" "ndk;$NDK_VERSION"; do
+            ready "$PKG" && { echo "$PKG already present"; continue; }
+            OK=0
+            for i in 1 2 3 4; do
+              if yes | "$SDKM" --install "$PKG" > sdk.log 2>&1 && ready "$PKG"; then OK=1; break; fi
+              echo "::warning::install $PKG attempt $i failed"; tail -n 20 sdk.log || true; sleep 20
+            done
+            [ "$OK" = 1 ] || { echo "::error::failed to install $PKG"; exit 1; }
+          done
+
+      - name: Build signed release APK
+        env:
+          DSH_RELEASE_STORE_FILE: ${{ github.workspace }}/keystore/dsh-release.keystore
+          DSH_RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          DSH_RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          DSH_RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          set -o pipefail
+          META=runtime-dist/runtime.json
+          RVER=$(jq -r '.version' "$META")
+          RSHA=$(jq -r '.sha256' "$META")
+          RSIZE=$(jq -r '.size' "$META")
+          RUNPACKED=$(jq -r '.unpackedBytes' "$META")
+          RBUILT=$(jq -r '.builtAt // 0' "$META")
+          gradle -p . assembleRelease \
+            -Pabi="$ABI" -Ppackage=full \
+            -PruntimeZip="$GITHUB_WORKSPACE/runtime-dist/runtime.zip" \
+            -PruntimeVersion="$RVER" -PruntimeBuiltAt="$RBUILT" \
+            -PruntimeSha256="$RSHA" -PruntimeSize="$RSIZE" -PruntimeUnpacked="$RUNPACKED" \
+            -PupdateRepo="$GITHUB_REPOSITORY" \
+            -PrequireReleaseSigning=true \
+            --stacktrace 2>&1 | tee build.log
+
+      - name: Locate, name and verify the APK
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)
+          APK=$(find app/build/outputs/apk/release -name '*.apk' ! -name '*unsigned*' | head -n1)
+          [ -f "$APK" ] || { echo "::error::no signed release apk found"; find app/build/outputs -name '*.apk'; exit 1; }
+          OUT="Harness-Pocket-${RELEASE_TAG}-arm64-v8a.apk"
+          cp "$APK" "$OUT"
+          "$BT/zipalign" -c 4 "$OUT"
+          "$BT/apksigner" verify --verbose --print-certs "$OUT" | tee verify.txt
+          grep -q 'Verified using v2 scheme (APK Signature Scheme v2): true' verify.txt \
+            || { echo "::error::v2 signature not verified"; exit 1; }
+          GOT=$(grep -m1 'certificate SHA-256 digest' verify.txt | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')
+          WANT="f30cd65449fa6a6ce038e75664fef864516741e7ea910229f114a6f3e8a29391"
+          echo "signer sha256: $GOT"
+          [ "$GOT" = "$WANT" ] || { echo "::error::signer certificate mismatch"; exit 1; }
+          "$BT/aapt2" dump badging "$OUT" | grep -E "^package:" || true
+          if "$BT/aapt2" dump badging "$OUT" | grep -q 'application-debuggable'; then
+            echo "::error::release APK is debuggable"; exit 1
+          fi
+          unzip -l "$OUT" | awk '{print $4}' | grep -E '^lib/' | cut -d/ -f1,2 | sort -u
+          if unzip -l "$OUT" | awk '{print $4}' | grep -E '^lib/(armeabi-v7a|x86|x86_64)/'; then
+            echo "::error::non-arm64 native libs present"; exit 1
+          fi
+          sha256sum "$OUT" | awk '{print $1}' > "$OUT.sha256"
+          ls -la "$OUT" "$OUT.sha256"
+
+      - name: Cleanup keystore
+        if: always()
+        run: rm -rf keystore
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: apk
+          path: |
+            Harness-Pocket-*.apk
+            Harness-Pocket-*.apk.sha256
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    needs: build-apk
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: apk
+          path: dist
+
+      - name: Publish release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          target_commitish: ${{ github.sha }}
+          name: Harness Pocket ${{ inputs.tag || github.ref_name }}
+          files: |
+            dist/*.apk
+            dist/*.apk.sha256
+          fail_on_unmatched_files: true
+          body: |
+            arm64-v8a signed release. Linux workspace runs on Cortex v1.28.0 (Ubuntu 24.04).
+            Build commit: ${{ github.sha }}
